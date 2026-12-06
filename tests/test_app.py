@@ -545,6 +545,55 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.c.get('/api/projects').json()['projects'], [])
         self.assertEqual(self.c.get('/api/search', params={'q': 'hakediş'}).json()['total'], 1)          # proje silinince iletiler durur
 
+    def test_08e_ai_projects_and_shopping(self):
+        """AI açıkken proje adlarını ve gerçek alışveriş firmalarını Claude seçer; dışarı yalnız konu başlıkları / firma özeti gider, hata olursa kurallara dönülür."""
+        from app import aijson
+        self.assertFalse(self.c.get('/api/projects').json()['ai'])
+        self.assertEqual(self.c.post('/api/shopping/scan', headers=H, json={'ai': True}).status_code, 409)     # AI kapalıyken doğrulama istenemez
+        self.c.put('/api/ai', headers=H, json={'key': 'sk-ant-test-0000', 'enabled': True})
+        sent, real = [], aijson.ask_json
+
+        def fake(api_key, system, user, schema, max_tokens=16000):
+            sent.append(user)
+            if 'projects' in schema['properties']:
+                return {'projects': [{'name': 'Kule Residence Şantiyesi', 'keywords': ['Kule Residence']}, {'name': 'Uydurma', 'keywords': ['hiçbir konuda geçmeyen']},
+                                     {'name': 'Genel', 'keywords': ['ab']}]}
+            return {'vendors': [{'vendor': 'teknomagaza.com.tr', 'purchased': True, 'name': 'Tekno Mağaza', 'category': 'ürün'},
+                                {'vendor': 'bulutyazilim.io', 'purchased': False, 'name': 'Bulut', 'category': 'diğer'},
+                                {'vendor': 'bilinmeyen.example', 'purchased': True, 'name': 'X', 'category': 'ürün'}]}
+        aijson.ask_json = fake
+        try:
+            self.assertTrue(self.c.get('/api/projects').json()['ai'])
+            self.c.post('/api/projects/candidates/scan', headers=H)
+            self.assertTrue(wait(lambda: self.c.get('/api/projects').json()['job']['state'] == 'done'))
+            d = self.c.get('/api/projects').json()
+            self.assertEqual(d['job']['mode'], 'ai')
+            self.assertEqual([(x['name'], x['count'], x['threads']) for x in d['candidates']], [('Kule Residence Şantiyesi', 4, 3)])   # eşleşmeyen adaylar düşer
+            self.assertIn('Kule Residence', sent[0])
+            self.assertNotIn('@', sent[0])                                                                 # adres gitmez
+            self.assertNotIn('FIRSAT', sent[0])                                                            # bülten konuları gitmez
+            self.c.post('/api/shopping/scan', headers=H, json={'ai': True})
+            self.assertTrue(wait(lambda: self.c.get('/api/shopping').json()['job']['state'] == 'done'))
+            d = self.c.get('/api/shopping').json()
+            self.assertNotIn('ai_error', d['job'])
+            got = {v['vendor']: (v['name'], v['category'], v['by']) for v in d['vendors']}
+            self.assertEqual(got, {'teknomagaza.com.tr': ('Tekno Mağaza', 'ürün', 'ai'), 'kirtasiyetedarik.com': ('Kırtasiye Tedarik', '', 'rules')})
+            self.assertEqual(d['ai_checked'], 2)                                                           # sorulmayan firma yazılmaz
+            self.assertNotIn('@', sent[-1])
+            self.assertEqual(self.c.get('/api/messages', params={'shop': '1'}).json()['total'], 3)
+
+            def broken(*a, **kw):
+                raise aijson.AiError('Claude hizmetine ulaşılamadı.')
+            aijson.ask_json = broken
+            self.c.post('/api/projects/candidates/scan', headers=H)
+            self.assertTrue(wait(lambda: self.c.get('/api/projects').json()['job']['state'] == 'done'))
+            d = self.c.get('/api/projects').json()
+            self.assertEqual((d['job']['mode'], d['job']['ai_error']), ('rules', 'Claude hizmetine ulaşılamadı.'))
+            self.assertEqual([x['name'] for x in d['candidates']], ['Kule Residence'])                     # kuralların verdiği ad (ATLAS 08c'de reddedildi)
+        finally:
+            aijson.ask_json = real
+            self.c.put('/api/ai', headers=H, json={'enabled': False})
+
     def test_08d_shopping(self):
         """Yalnız gerçekten alışveriş yapılan firmalar listelenir; reklamlar ne firma üretir ne de firmanın iletilerinde görünür."""
         files = self.c.get('/api/attachments').json()['total']

@@ -105,8 +105,11 @@ CREATE TABLE purchases(                                      -- alışverişle i
 CREATE INDEX purchases_vendor ON purchases(vendor);
 CREATE TABLE shop_hidden(vendor TEXT PRIMARY KEY);            -- kullanıcının "alışveriş değil" dediği firmalar
 """,
+    7: """
+CREATE TABLE shop_ai(vendor TEXT PRIMARY KEY, purchased INT NOT NULL, name TEXT DEFAULT '', category TEXT DEFAULT '', at INT);   -- yapay zekâ kararı
+""",
 }
-USER_VERSION = 6
+USER_VERSION = 7
 
 _init_lock = threading.Lock()
 _ready = set()

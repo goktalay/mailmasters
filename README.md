@@ -10,9 +10,10 @@ Mastertool ailesinin bir üyesidir; üyelik ve giriş [mastertool.download](http
 - **Hesaplar görünümü**: her adresin altında sağlayıcıdaki klasörler ağaç şeklinde
 - **Klasörler görünümü**: sağlayıcıdan bağımsız, iç içe kendi klasörleriniz; iletiler taşınabilir
 - **Projeler görünümü**: kendi projeleriniz; iletiler sürükleyerek ya da "Projeye ekle" ile bağlanır (bir ileti birden çok projede olabilir).
-  "Proje adaylarını tara" düğmesi bütün konu başlıklarından yinelenen proje adlarını aday olarak listeler (`app/projects.py`; sunucuda, kurallarla).
+  "Proje adaylarını tara" düğmesi bütün konu başlıklarından yinelenen proje adlarını aday olarak listeler (`app/projects.py`). AI kapalıyken sunucuda kurallarla; AI açıksa adları Claude seçer (yalnız konu başlıkları gönderilir).
 - **Alışveriş görünümü**: sipariş onayı, fatura, makbuz, ödeme ya da lisans iletisi gönderen firmalar ve o iletiler; indirim / kampanya
-  iletileri firma üretmez ve gösterilmez (`app/shopping.py`; sunucuda, kurallarla puanlanır).
+  iletileri firma üretmez ve gösterilmez (`app/shopping.py`; sunucuda, kurallarla puanlanır). AI açıksa "Yapay zekâ ile doğrula" düğmesi
+  firma listesini Claude'a doğrulatır (yalnız alan adı, gönderen adı ve firma başına en çok 5 konu başlığı gönderilir; `app/aijson.py`).
 - **Kişiler görünümü**: rehber, gruplar, birden çok adresi tek kişiye bağlama, iletileri kişiye göre görme
 - **Dosyalar görünümü**: tüm ekler tek listede, kendi dosya klasörlerinize taşınabilir
 - **Takvim**: gün / hafta / ay / yıl; iletiyi takvime koyma ve uyarı kurma

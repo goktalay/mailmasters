@@ -11,7 +11,7 @@ from urllib.parse import quote as urlquote
 from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
 
-from . import agenda, config, geo, preview, projects, providers, security, shopping, smtpc, status, store, sync
+from . import agenda, aijson, config, geo, preview, projects, providers, security, shopping, smtpc, status, store, sync
 from . import db as dbm
 from .errors import Err
 from .imapc import Imap, ImapError
@@ -852,7 +852,8 @@ def project_list(c: Ctx = Depends(ctx)):
               'samples': json.loads(r['samples'] or '[]')}
              for r in c.con.execute('SELECT * FROM project_candidates WHERE dismissed=0 ORDER BY score DESC')]
     scanned = c.con.execute('SELECT MAX(created) FROM project_candidates').fetchone()[0]
-    return {'projects': [dict(r) for r in rows], 'candidates': cands, 'job': projects.job_state(c.uid), 'scanned': scanned}
+    return {'projects': [dict(r) for r in rows], 'candidates': cands, 'job': projects.job_state(c.uid), 'scanned': scanned,
+            'ai': bool(aijson.key_if_enabled(c.con))}
 
 
 @router.post('/projects')
@@ -921,13 +922,16 @@ def project_candidate_dismiss(candidate_id: int, c: Ctx = Depends(ctx)):
 @router.get('/shopping')
 def shopping_list(c: Ctx = Depends(ctx)):
     """Bir şey satın alınan firmalar (reklam gönderenler değil) ve tarama durumu."""
-    return {'vendors': shopping.vendors(c.con), 'pending': shopping.pending(c.con), 'job': shopping.job_state(c.uid),
+    return {'vendors': shopping.vendors(c.con), 'pending': shopping.pending(c.con), 'job': shopping.job_state(c.uid), 'ai': bool(aijson.key_if_enabled(c.con)),
+            'ai_checked': c.con.execute('SELECT COUNT(*) FROM shop_ai').fetchone()[0],
             'hidden': [r['vendor'] for r in c.con.execute('SELECT vendor FROM shop_hidden ORDER BY vendor')]}
 
 
 @router.post('/shopping/scan')
 def shopping_scan(body: dict = Body(default={}), c: Ctx = Depends(ctx)):
-    shopping.start(c.uid, reset=bool(body.get('reset')))
+    if body.get('ai') and not aijson.key_if_enabled(c.con):
+        raise Err(409, 'ai_off', 'AI kapalı. Önce AI ayarlarından açın.')
+    shopping.start(c.uid, reset=bool(body.get('reset')), ai=bool(body.get('ai')))
     return {'job': shopping.job_state(c.uid)}
 
 

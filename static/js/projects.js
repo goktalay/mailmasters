@@ -31,7 +31,7 @@ export function projectsView(ctx) {
     try { data.job = (await post('/projects/candidates/scan')).job; } catch (e) { fail(e); return; }
     draw(); watch();
   }
-  function watch() { clearTimeout(timer); timer = setTimeout(async () => { if (!pane.el.isConnected && !$('.proj-welcome')) return; await refreshTree(); if (data.job.state === 'done') toast(data.candidates.length ? `${data.candidates.length} aday proje bulundu` : 'Aday proje bulunamadı', 'ok'); }, 900); }
+  function watch() { clearTimeout(timer); timer = setTimeout(async () => { if (!pane.el.isConnected && !$('.proj-welcome')) return; await refreshTree(); if (data.job.state === 'done') { if (data.job.ai_error) toast(`Yapay zekâ kullanılamadı (${data.job.ai_error}) Kurallarla tarandı.`, 'err'); toast(data.candidates.length ? `${data.candidates.length} aday proje bulundu` : 'Aday proje bulunamadı', 'ok'); } }, 900); }
 
   async function accept(c) {
     const name = await ask('Adayı projeye çevir', 'Proje adı', c.name);
@@ -47,12 +47,15 @@ export function projectsView(ctx) {
     const fill = h('i', {}); fill.style.width = (job.total ? Math.min(100, Math.floor(job.done * 100 / job.total)) : 0) + '%';
     return h('div', { class: 'cand' },
       h('div', { class: 'cand-head' }, h('span', {}, 'Aday projeler'), data.candidates.length ? h('small', {}, fmtCount(data.candidates.length)) : null),
-      running ? h('div', { class: 'map-note' }, h('b', {}, 'Konu başlıkları taranıyor…'), h('div', { class: 'progress' + (job.total ? '' : ' busy') }, fill),
+      running ? h('div', { class: 'map-note' }, h('b', {}, data.ai ? 'Yapay zekâ konu başlıklarını inceliyor…' : 'Konu başlıkları taranıyor…'), h('div', { class: 'progress' + (job.total ? '' : ' busy') }, fill),
         job.total ? h('span', {}, `${fmtCount(job.done)} / ${fmtCount(job.total)} ileti`) : null)
-        : btn(data.scanned ? 'Adayları yeniden tara' : 'Proje adaylarını tara', scan, 'primary cand-scan', 'search'),
+        : btn(data.scanned ? 'Adayları yeniden tara' : 'Proje adaylarını tara', scan, 'primary cand-scan', data.ai ? 'spark' : 'search'),
+      !running ? h('div', { class: 'cand-hint' }, data.ai
+        ? 'Yapay zekâ açık: tarama sırasında yazışmalarınızın konu başlıkları (en çok 700) Anthropic\'e gönderilir; ileti içeriği, adresler ve ekler gönderilmez.'
+        : 'Kurallarla, sunucuda taranır; dışarı veri gönderilmez. Daha isabetli adaylar için AI görünümünden yapay zekâyı açabilirsiniz.') : null,
       !running && !data.candidates.length ? h('div', { class: 'cand-hint' }, data.scanned
         ? 'Bekleyen aday yok. Yeni iletiler geldikçe yeniden tarayabilirsiniz.'
-        : 'Bütün iletilerinizin konu başlıkları taranır; birden çok yazışmada yinelenen proje adları aday olarak listelenir. İletiler sunucuda taranır, dışarı gönderilmez.') : null,
+        : 'Bütün iletilerinizin konu başlıkları taranır; birden çok yazışmada geçen proje adları aday olarak listelenir.') : null,
       data.candidates.map(c => h('div', { class: 'cand-item' + (sel === 'c' + c.id ? ' on' : ''), title: c.samples.join('\n'), onclick: () => pickCandidate(c) },
         h('div', { class: 'cand-text' }, h('b', {}, c.name),
           h('small', {}, `${fmtCount(c.count)} ileti · ${fmtCount(c.threads)} konu${c.people ? ` · ${fmtCount(c.people)} kişi` : ''} · ${c.first && day(c.first) !== day(c.last) ? day(c.first) + ' – ' : ''}${c.last ? day(c.last) : ''}`)),
