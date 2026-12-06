@@ -1,0 +1,46 @@
+{
+  "name": {
+    "message": "Mail Masters"
+  },
+  "description": {
+    "message": "Shows your unread message count in the toolbar; click to open Mail Masters."
+  },
+  "unread": {
+    "message": "$N$ unread messages",
+    "placeholders": {
+      "n": {
+        "content": "$1"
+      }
+    }
+  },
+  "none": {
+    "message": "No unread messages"
+  },
+  "signin": {
+    "message": "Click to sign in"
+  },
+  "offline": {
+    "message": "Cannot reach the server"
+  },
+  "optTitle": {
+    "message": "Mail Masters extension"
+  },
+  "optUrl": {
+    "message": "Mail Masters address"
+  },
+  "optHint": {
+    "message": "If you run your own server, enter its address. The extension reads only the unread count from this address; your messages, address and password never reach the extension."
+  },
+  "optSave": {
+    "message": "Save"
+  },
+  "optSaved": {
+    "message": "Saved"
+  },
+  "optDenied": {
+    "message": "Permission for this address was not granted"
+  },
+  "optBad": {
+    "message": "Enter a valid https address"
+  }
+}

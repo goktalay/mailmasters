@@ -106,6 +106,12 @@ def _mail_err(e, prefix=''):
     return Err(422, prefix + e.code, ('Giden sunucu: ' if prefix else '') + MAIL_ERRORS.get(e.code, 'Posta sunucusu hatası'))
 
 
+@router.get('/unread')
+def unread(c: Ctx = Depends(ctx)):
+    """Okunmamış ileti sayısı (tarayıcı eklentisinin rozeti için; başka veri verilmez)."""
+    return {'unread': c.con.execute('SELECT COUNT(*) FROM messages WHERE seen=0 AND deleted=0 AND draft=0').fetchone()[0]}
+
+
 @router.get('/me')
 def me(c: Ctx = Depends(ctx)):
     n = c.con.execute('SELECT COUNT(*) FROM accounts').fetchone()[0]

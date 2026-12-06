@@ -1,0 +1,46 @@
+{
+  "name": {
+    "message": "Mail Masters"
+  },
+  "description": {
+    "message": "Araç çubuğunda okunmamış ileti sayısını gösterir; tıklayınca Mail Masters açılır."
+  },
+  "unread": {
+    "message": "$N$ okunmamış ileti",
+    "placeholders": {
+      "n": {
+        "content": "$1"
+      }
+    }
+  },
+  "none": {
+    "message": "Okunmamış ileti yok"
+  },
+  "signin": {
+    "message": "Oturum açmak için tıklayın"
+  },
+  "offline": {
+    "message": "Sunucuya ulaşılamıyor"
+  },
+  "optTitle": {
+    "message": "Mail Masters eklentisi"
+  },
+  "optUrl": {
+    "message": "Mail Masters adresi"
+  },
+  "optHint": {
+    "message": "Kendi sunucunuzu kullanıyorsanız adresini yazın. Eklenti yalnız bu adresten okunmamış ileti sayısını okur; iletileriniz, adresiniz ya da parolanız eklentiye gelmez."
+  },
+  "optSave": {
+    "message": "Kaydet"
+  },
+  "optSaved": {
+    "message": "Kaydedildi"
+  },
+  "optDenied": {
+    "message": "Bu adres için izin verilmedi"
+  },
+  "optBad": {
+    "message": "Geçerli bir https adresi yazın"
+  }
+}

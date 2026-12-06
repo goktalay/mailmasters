@@ -14,6 +14,8 @@ Mastertool ailesinin bir üyesidir; üyelik ve giriş [mastertool.download](http
 - **Takvim**: gün / hafta / ay / yıl; iletiyi takvime koyma ve uyarı kurma
 - **Takvim önerileri**: iletilerdeki randevu / toplantı, verilen söz ve ödeme / alacak tarihleri (ayrıca .ics davetleri) kendiliğinden takvime
   yerleşir; kurallarla sunucuda taranır, ileti dışarı gönderilmez (`app/agenda.py`). Öneriler kesik çizgilidir: düzenlenen onaylanır, silinen geri gelmez.
+- **Chrome eklentisi** (`extension/chrome`): araç çubuğunda okunmamış ileti sayısı, tıklayınca Mail Masters; yalnız `/api/unread` okunur.
+  Kullanıcı menüsünden indirilir (`scripts/build-extension.sh` paketler).
 - **Harita**: iletinin gönderildiği IP'nin şehri, ileti içindeki harita bağlantıları / koordinatlar ve ekli fotoğrafların GPS konumu
   harita üzerinde; konumlar sunucuda çıkarılır (`app/geo.py`), IP yerel DB-IP City Lite dosyasından bulunur, dışarıya yalnız harita
   karosu isteği gider (`MM_MAP_TILES`). IP konumu şehir düzeyinde ve yaklaşıktır.

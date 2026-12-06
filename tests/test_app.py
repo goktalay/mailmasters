@@ -236,6 +236,14 @@ class Flow(unittest.TestCase):
             config.OLD_MESSAGE_LIMIT = old
         self.assertEqual(self.c.get('/api/search', params={'q': 'Sınırı aşan'}).json()['total'], 1)
 
+    def test_04c_unread_for_extension(self):
+        r = self.c.get('/api/unread')
+        self.assertEqual(r.json(), {'unread': self.c.get('/api/messages', params={'unread': '1'}).json()['total']})   # yalnız sayı
+        self.assertEqual(TestClient(app).get('/api/unread').status_code, 401)
+        manifest = json.load(open('extension/chrome/manifest.json', encoding='utf-8'))
+        self.assertEqual(manifest['version'], self.c.get('/api/meta').json()['version'])
+        self.assertEqual(sorted(manifest['permissions']), ['alarms', 'storage'])                                      # ileti / sekme içeriğine erişim yok
+
     def test_05_own_folders(self):
         a = self.c.post('/api/folders', headers=H, json={'kind': 'mail', 'name': 'Müşteriler'}).json()['id']
         b = self.c.post('/api/folders', headers=H, json={'kind': 'mail', 'name': 'Önemli', 'parent_id': a}).json()['id']

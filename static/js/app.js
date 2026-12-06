@@ -4,7 +4,7 @@ import { initLogin } from './auth.js';
 import { calendarView } from './calendar.js';
 import { compose } from './compose.js';
 import { openMessage } from './mailpane.js';
-import { $, fail, h, icon, menu, splitter, store, toast } from './ui.js';
+import { $, fail, h, icon, menu, modal, splitter, store, toast } from './ui.js';
 import { initStatusbar } from './statusbar.js';
 import { aiView } from './ai.js';
 import { mapView } from './map.js';
@@ -48,6 +48,16 @@ async function go(name, args) {
   ctx.pane('list');
   view = def[3](ctx);
   try { await view.mount(args); } catch (e) { fail(e); }
+}
+
+function extensionDialog() {
+  modal({
+    title: 'Chrome eklentisi',
+    body: [h('p', {}, 'Araç çubuğunda okunmamış ileti sayısını gösterir; simgeye tıklayınca Mail Masters açılır. Eklenti yalnız okunmamış sayısını okur.'),
+      h('ol', { class: 'steps' }, h('li', {}, 'Eklentiyi indirin ve zip dosyasını bir klasöre açın.'), h('li', {}, 'Chrome\'da ', h('code', {}, 'chrome://extensions'), ' sayfasını açıp sağ üstten "Geliştirici modu"nu etkinleştirin.'),
+        h('li', {}, '"Paketlenmemiş öğe yükle" ile açtığınız klasörü seçin, ardından simgeyi araç çubuğuna sabitleyin.')),
+      h('a', { class: 'btn primary', href: '/static/ext/mailmasters-chrome.zip', download: 'mailmasters-chrome.zip' }, icon('download'), 'Eklentiyi indir')],
+  });
 }
 
 // ---- eşitleme işlerinin takibi
@@ -132,6 +142,7 @@ async function boot() {
     { label: user?.email || '', icon: 'user', fn: () => window.open(meta.mt_url + '/hesap', '_blank', 'noopener') },
     { label: app.dataset.status === 'off' ? 'Durum çubuğunu göster' : 'Durum çubuğunu gizle', icon: 'server', fn: () => statusbar?.toggle() },
     { label: 'Panel genişliklerini sıfırla', icon: 'panel', fn: () => { for (const k of ['tree-w', 'list-w', 'side-w']) { store.set('w.' + k, null); document.documentElement.style.removeProperty('--' + k); } } },
+    { label: 'Chrome eklentisi', icon: 'download', fn: extensionDialog },
     'sep',
     { label: 'Çıkış yap', icon: 'logout', fn: async () => { try { await del('/session'); } finally { location.reload(); } } },
   ]));
