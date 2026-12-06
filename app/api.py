@@ -11,7 +11,7 @@ from urllib.parse import quote as urlquote
 from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
 
-from . import agenda, config, geo, preview, projects, providers, security, smtpc, status, store, sync
+from . import agenda, config, geo, preview, projects, providers, security, shopping, smtpc, status, store, sync
 from . import db as dbm
 from .errors import Err
 from .imapc import Imap, ImapError
@@ -452,6 +452,11 @@ def _where(c, p):
     elif _int(p.get('folder')) is not None:
         w.append('m.folder_id=?')
         a.append(int(p['folder']))
+    if p.get('vendor'):
+        w.append(f'm.id IN (SELECT message_id FROM purchases WHERE vendor=? AND score>={shopping.RELATED})')
+        a.append(str(p['vendor']).lower())
+    elif p.get('shop') == '1':
+        w.append(f'm.id IN (SELECT message_id FROM purchases WHERE vendor IN ({shopping.VENDORS}))')
     if _int(p.get('project')) is not None:
         w.append('m.id IN (SELECT message_id FROM project_messages WHERE project_id=?)')
         a.append(int(p['project']))
@@ -907,6 +912,35 @@ def project_scan(c: Ctx = Depends(ctx)):
 def project_candidate_dismiss(candidate_id: int, c: Ctx = Depends(ctx)):
     """Adayı reddeder; sonraki taramalarda yeniden önerilmez."""
     c.con.execute("UPDATE project_candidates SET dismissed=1, mids='[]', samples='[]' WHERE id=?", (candidate_id,))
+    c.con.commit()
+    return {'ok': True}
+
+
+# ---- alışveriş -----------------------------------------------------------------------------------
+
+@router.get('/shopping')
+def shopping_list(c: Ctx = Depends(ctx)):
+    """Bir şey satın alınan firmalar (reklam gönderenler değil) ve tarama durumu."""
+    return {'vendors': shopping.vendors(c.con), 'pending': shopping.pending(c.con), 'job': shopping.job_state(c.uid),
+            'hidden': [r['vendor'] for r in c.con.execute('SELECT vendor FROM shop_hidden ORDER BY vendor')]}
+
+
+@router.post('/shopping/scan')
+def shopping_scan(body: dict = Body(default={}), c: Ctx = Depends(ctx)):
+    shopping.start(c.uid, reset=bool(body.get('reset')))
+    return {'job': shopping.job_state(c.uid)}
+
+
+@router.post('/shopping/hidden')
+def shopping_hide(body: dict = Body(...), c: Ctx = Depends(ctx)):
+    """Firmayı alışveriş listesinden gizler (hide: false ile geri getirir; vendor verilmezse hepsini geri getirir)."""
+    vendor = str(body.get('vendor') or '').lower()[:255]
+    if body.get('hide', True) and vendor:
+        c.con.execute('INSERT OR IGNORE INTO shop_hidden(vendor) VALUES(?)', (vendor,))
+    elif vendor:
+        c.con.execute('DELETE FROM shop_hidden WHERE vendor=?', (vendor,))
+    else:
+        c.con.execute('DELETE FROM shop_hidden')
     c.con.commit()
     return {'ok': True}
 

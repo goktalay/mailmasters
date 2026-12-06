@@ -545,6 +545,29 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.c.get('/api/projects').json()['projects'], [])
         self.assertEqual(self.c.get('/api/search', params={'q': 'hakediş'}).json()['total'], 1)          # proje silinince iletiler durur
 
+    def test_08d_shopping(self):
+        """Yalnız gerçekten alışveriş yapılan firmalar listelenir; reklamlar ne firma üretir ne de firmanın iletilerinde görünür."""
+        files = self.c.get('/api/attachments').json()['total']
+        fakemail.seed_shopping(self.world)
+        self.resync()
+        d = self.c.get('/api/shopping').json()
+        self.assertEqual(d['pending'], 0)                                                                # yeni iletiler gelirken taranır
+        got = {v['vendor']: (v['name'], v['count'], v['orders']) for v in d['vendors']}
+        self.assertEqual(got, {'teknomagaza.com.tr': ('Teknoloji Mağazası', 2, 1), 'bulutyazilim.io': ('Bulut Yazılım', 2, 2),
+                               'kirtasiyetedarik.com': ('Kırtasiye Tedarik', 1, 1)})
+        subjects = [m['subject'] for m in self.c.get('/api/messages', params={'vendor': 'teknomagaza.com.tr'}).json()['messages']]
+        self.assertEqual(sorted(subjects), ['Kargonuz yola çıktı', 'Siparişiniz alındı'])                # aynı firmanın reklamı yok
+        self.assertEqual(self.c.get('/api/messages', params={'shop': '1'}).json()['total'], 5)
+        self.c.post('/api/shopping/hidden', headers=H, json={'vendor': 'bulutyazilim.io'})
+        d = self.c.get('/api/shopping').json()
+        self.assertEqual((len(d['vendors']), d['hidden']), (2, ['bulutyazilim.io']))
+        self.assertEqual(self.c.get('/api/messages', params={'shop': '1'}).json()['total'], 3)
+        self.c.post('/api/shopping/hidden', headers=H, json={'hide': False})
+        self.c.post('/api/shopping/scan', headers=H, json={'reset': True})
+        self.assertTrue(wait(lambda: self.c.get('/api/shopping').json()['job']['state'] == 'done'))
+        self.assertEqual(len(self.c.get('/api/shopping').json()['vendors']), 3)
+        self.assertEqual(self.c.get('/api/attachments').json()['total'], files + 1)
+
     def test_agenda_extractor(self):
         import datetime as dt
         from zoneinfo import ZoneInfo

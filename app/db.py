@@ -98,8 +98,15 @@ CREATE TABLE project_candidates(                             -- konu başlıklar
   id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, name TEXT NOT NULL, n INT DEFAULT 0, threads INT DEFAULT 0, people INT DEFAULT 0,
   first INT, last INT, score REAL DEFAULT 0, mids TEXT DEFAULT '[]', samples TEXT DEFAULT '[]', dismissed INT DEFAULT 0, created INT);
 """,
+    6: """
+ALTER TABLE messages ADD COLUMN shop_scan INT DEFAULT 0;     -- ileti alışveriş için puanlandı
+CREATE TABLE purchases(                                      -- alışverişle ilgili iletiler; score >= 5: satın alma kanıtı
+  message_id INT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, vendor TEXT NOT NULL, score INT NOT NULL);
+CREATE INDEX purchases_vendor ON purchases(vendor);
+CREATE TABLE shop_hidden(vendor TEXT PRIMARY KEY);            -- kullanıcının "alışveriş değil" dediği firmalar
+""",
 }
-USER_VERSION = 5
+USER_VERSION = 6
 
 _init_lock = threading.Lock()
 _ready = set()

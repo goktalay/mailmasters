@@ -341,6 +341,24 @@ def seed_projects(world):
                 flags=['\\Seen'], date=now - 5000 - n * 300)
 
 
+def seed_shopping(world):
+    """Gerçek alışveriş iletileri ile aynı ve başka firmalardan reklamlar (alışveriş görünümü denemesi)."""
+    now = time.time()
+    inbox = world.boxes['INBOX']
+    items = [
+        ('Teknoloji Mağazası <siparis@posta.teknomagaza.com.tr>', 'Siparişiniz alındı', 'Sipariş No: 48213377\nKablosuz kulaklık\nToplam: 1.249,90 TL', ()),
+        ('Teknoloji Mağazası <bilgi@teknomagaza.com.tr>', 'Kargonuz yola çıktı', 'Takip numaranız 99120034.', ()),
+        ('Teknoloji Mağazası <kampanya@teknomagaza.com.tr>', '%50 indirim! Son gün', 'Toplam 199 TL\'ye varan fırsatlar. Abonelikten çıkmak için tıklayın.', ()),
+        ('Bulut Yazılım <billing@bulutyazilim.io>', 'Your receipt from Bulut Yazılım', 'Receipt #2931-4421\nPro plan (yearly)\nAmount paid: $290.00', ()),
+        ('Bulut Yazılım <billing@bulutyazilim.io>', 'Lisans anahtarınız', 'Lisans kodu: ABCD-1234-EFGH. Tutar: 499 TL', ()),
+        ('Kırtasiye Tedarik <muhasebe@kirtasiyetedarik.com>', 'Aralık faturası', 'Ekte faturamız yer almaktadır.', [('fatura-2026-118.pdf', 'application/pdf', b'%PDF-1.4 fatura')]),
+        ('Moda Dünyası <bulten@modadunyasi.com>', 'Sepetinizde ürün unuttunuz', 'Sipariş no 1234567 için toplam 300 TL. Hemen tamamlayın!', ()),
+        ('Mega Market <firsat@megamarket.com>', 'Yeni sezon indirimleri başladı', 'Tüm ürünlerde kampanya.', ()),
+    ]
+    for n, (frm, subj, text, atts) in enumerate(items):
+        inbox.add(make(frm, world.user, subj, text, None, now - 9000 - n * 600, atts, msgid=f'<seed-shop-{n}@ornek.test>'), flags=['\\Seen'], date=now - 9000 - n * 600)
+
+
 if __name__ == '__main__':
     import os
     import sys
@@ -348,6 +366,7 @@ if __name__ == '__main__':
     seed(w)
     seed_agenda(w)
     seed_projects(w)
+    seed_shopping(w)
     if len(sys.argv) > 1:                                   # python -m tests.fakemail <klasör>: klasördeki dosyalar ek olarak gelir (ön izleme denemesi)
         files = [(n, 'application/octet-stream', open(os.path.join(sys.argv[1], n), 'rb').read()) for n in sorted(os.listdir(sys.argv[1]))]
         w.boxes['INBOX'].add(make('Zeynep Kaya <zeynep@ajans.test>', w.user, 'Örnek dosyalar', 'Dosyalar ekte.', None, time.time(), files,

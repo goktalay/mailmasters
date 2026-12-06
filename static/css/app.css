@@ -526,3 +526,5 @@ html[data-theme=dark] .map .leaflet-tile-pane { filter: invert(1) hue-rotate(180
 .pick-new { display: flex; gap: 8px; }
 .pick-new input { flex: 1; min-width: 0; }
 .proj-welcome .empty { display: grid; justify-items: center; gap: 10px; margin: auto; color: var(--muted); text-align: center; padding: 40px; }
+.shop-side { margin-top: 10px; }
+.shop-actions { display: flex; flex-wrap: wrap; gap: 6px; }
