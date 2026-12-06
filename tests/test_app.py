@@ -204,6 +204,37 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.c.get('/api/attachments', params={'folder': 'none'}).json()['total'], 9)
         self.assertEqual(self.c.get('/api/tree/folders', params={'kind': 'file'}).json()['folders'][0]['count'], 11)
 
+    def test_07a_preview(self):
+        files = self.c.get('/api/attachments', params={'limit': 300}).json()['files']
+        pdf = next(f for f in files if f['filename'].endswith('.pdf'))
+        r = self.c.get(f"/api/attachments/{pdf['id']}/download", params={'inline': 1})
+        self.assertEqual(r.headers['content-type'], 'application/pdf')
+        self.assertTrue(r.headers['content-disposition'].startswith('inline'))
+        self.assertNotIn('sandbox', r.headers['content-security-policy'])
+        r = self.c.get(f"/api/attachments/{pdf['id']}/download")
+        self.assertTrue(r.headers['content-disposition'].startswith('attachment'))
+        self.assertIn('sandbox', r.headers['content-security-policy'])
+        self.assertEqual(self.c.get(f"/api/attachments/{pdf['id']}/text").status_code, 415)
+        self.assertEqual(self.c.get('/api/attachments/999999/text').status_code, 404)
+
+    def test_07b_sorting(self):
+        def col(path, key, field, **q):
+            return [x[field] for x in self.c.get(path, params={'sort': key, 'limit': 200, **q}).json()[path.rsplit('/', 1)[1] if path != '/api/attachments' else 'files']]
+        subj = col('/api/messages', 'subject', 'subject')
+        self.assertEqual(subj, sorted(subj, key=str.lower))
+        self.assertEqual(col('/api/messages', 'subject', 'subject', dir='desc')[0].lower(), max(s.lower() for s in subj))
+        dates = col('/api/messages', 'date', 'date')
+        self.assertEqual(dates, sorted(dates, reverse=True))
+        self.assertEqual(col('/api/messages', 'date', 'date', dir='asc'), sorted(dates))
+        self.assertEqual(col('/api/messages', 'x; DROP TABLE messages', 'date'), dates)       # bilinmeyen sütun: varsayılan sıra
+        sizes = col('/api/attachments', 'size', 'size')
+        self.assertEqual(sizes, sorted(sizes, reverse=True))
+        names = col('/api/attachments', 'name', 'filename', dir='asc')
+        self.assertEqual(names, sorted(names, key=str.lower))
+        addrs = col('/api/addresses', 'addr', 'email')
+        self.assertEqual(addrs, sorted(addrs))
+        self.assertEqual(col('/api/addresses', 'addr', 'email', dir='desc'), addrs[::-1])
+
     def test_08_calendar(self):
         m = self.c.get('/api/messages', params={'limit': 1}).json()['messages'][0]
         now = int(time.time())

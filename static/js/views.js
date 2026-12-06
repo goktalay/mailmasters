@@ -2,7 +2,8 @@
 import { get, patch, post, del } from './api.js';
 import { mailPane, moveFiles, moveMessages } from './mailpane.js';
 import { folderMenu, nest, pickFolder, renderTree } from './tree.js';
-import { $, ask, btn, confirmBox, drag, fail, fmtDate, fmtSize, h, icon, iconBtn, menu, toast } from './ui.js';
+import { openPreview } from './preview.js';
+import { $, ask, btn, confirmBox, drag, fail, fmtDate, fmtSize, h, icon, iconBtn, menu, sortBtn, sortRows, sortTh, store, toast } from './ui.js';
 import { accountSettings, accountWizard, jobError, ROLE } from './wizard.js';
 
 const fapi = { post, patch, del, fail, confirmBox };
@@ -177,11 +178,13 @@ export function contactsView(ctx) {
     content.replaceChildren(h('div', { class: 'page' },
       h('div', { class: 'page-head' }, iconBtn('menu', 'Rehber', () => ctx.pane('tree'), 'only-narrow'), h('h2', {}, 'Rehberde olmayan adresler'), q), body));
     ctx.pane('list');
+    const sort = store.get('sort.addr', { key: 'count', dir: 'desc' });
+    const resort = () => { store.set('sort.addr', sort); load().catch(fail); };
     async function load() {
-      const list = (await get('/addresses', { q: q.value })).addresses;
+      const list = (await get('/addresses', { q: q.value, sort: sort.key, dir: sort.dir })).addresses;
       if (!list.length) { body.replaceChildren(h('div', { class: 'empty' }, 'Yazıştığınız tüm adresler rehberde ya da henüz ileti yok.')); return; }
       body.replaceChildren(h('table', { class: 'grid' },
-        h('thead', {}, h('tr', {}, h('th', {}, 'Adres'), h('th', { class: 'sub' }, 'Ad'), h('th', {}, 'İleti'), h('th', {}))),
+        h('thead', {}, h('tr', {}, sortTh('Adres', 'addr', sort, false, resort), sortTh('Ad', 'name', sort, false, resort, 'sub'), sortTh('İleti', 'count', sort, true, resort), h('th', {}))),
         h('tbody', {}, list.map(a => h('tr', {},
           h('td', { class: 'name' }, h('a', { href: '#', onclick: e => { e.preventDefault(); content.replaceChildren(pane.el); pane.load({ addr: a.email }, a.email); } }, a.email)),
           h('td', { class: 'sub' }, a.name), h('td', {}, a.count),
@@ -247,7 +250,7 @@ const TYPES = [['', 'Tümü'], ['application/pdf', 'PDF'], ['image/', 'Görselle
 
 export function filesView(ctx) {
   const tree = $('#tree'), content = $('#content');
-  const st = { key: 'all', folder: null, title: 'Tüm dosyalar', type: '', q: '', sel: new Set(), files: [], total: 0 };
+  const st = { key: 'all', folder: null, title: 'Tüm dosyalar', type: '', q: '', sel: new Set(), files: [], total: 0, sort: store.get('sort.files', { key: 'date', dir: 'desc' }) };
   const body = h('div', { class: 'page-body' }), chips = h('div', { class: 'chips' }), bulk = h('span', {}), titleEl = h('h2', {});
   const q = h('input', { type: 'search', placeholder: 'Dosya adı ara', oninput: () => { clearTimeout(q.t); q.t = setTimeout(() => { st.q = q.value; load(); }, 250); } });
 
@@ -259,27 +262,32 @@ export function filesView(ctx) {
   }
   async function load(more = false) {
     try {
-      const r = await get('/attachments', { folder: st.folder, type: st.type, q: st.q, limit: 100, offset: more ? st.files.length : 0 });
+      const r = await get('/attachments', { folder: st.folder, type: st.type, q: st.q, limit: 100, offset: more ? st.files.length : 0, sort: st.sort.key, dir: st.sort.dir });
       st.files = more ? st.files.concat(r.files) : r.files; st.total = r.total;
     } catch (e) { fail(e); return; }
     if (!more) st.sel.clear();
     drawBulk();
     titleEl.textContent = `${st.title} (${st.total})`;
     if (!st.files.length) { body.replaceChildren(h('div', { class: 'empty' }, icon('file'), 'Burada dosya yok')); return; }
+    const resort = () => { store.set('sort.files', st.sort); load(); };
+    const th = (label, key, desc, cls) => sortTh(label, key, st.sort, desc, resort, cls);
+    const view = f => { const set = st.sel.has(f.id) && st.sel.size > 1 ? st.files.filter(x => st.sel.has(x.id)) : st.files; openPreview(set, set.indexOf(f), ctx); };
     body.replaceChildren(h('table', { class: 'grid' },
-      h('thead', {}, h('tr', {}, h('th', {}), h('th', {}, 'Dosya'), h('th', {}, 'Boyut'), h('th', { class: 'sub' }, 'Gönderen'), h('th', { class: 'sub' }, 'İleti'), h('th', {}, 'Tarih'), h('th', {}))),
+      h('thead', {}, h('tr', {}, h('th', {}), th('Dosya', 'name', false), th('Boyut', 'size', true), th('Gönderen', 'from', false, 'sub'), th('İleti', 'subject', false, 'sub'), th('Tarih', 'date', true), h('th', {}))),
       h('tbody', {}, st.files.map(f => {
         const check = h('input', { type: 'checkbox', checked: st.sel.has(f.id), onchange: () => { check.checked ? st.sel.add(f.id) : st.sel.delete(f.id); drawBulk(); } });
-        const tr = h('tr', { draggable: true },
-          h('td', {}, check), h('td', { class: 'name' }, h('a', { href: `/api/attachments/${f.id}/download`, title: f.filename }, f.filename)),
+        const tr = h('tr', { class: 'click', draggable: true },
+          h('td', {}, check), h('td', { class: 'name' }, h('a', { href: `/api/attachments/${f.id}/download`, title: `${f.filename} — ön izle`, onclick: e => { e.preventDefault(); view(f); } }, f.filename)),
           h('td', { style: 'white-space:nowrap' }, fmtSize(f.size)), h('td', { class: 'sub' }, f.from_name || f.from_addr),
           h('td', { class: 'sub' }, h('a', { href: '#', onclick: e => { e.preventDefault(); ctx.openMessage(f.message_id); } }, f.subject || '(konu yok)')),
           h('td', { style: 'white-space:nowrap' }, fmtDate(f.date)),
           h('td', {}, iconBtn('more', 'Seçenekler', e => menu(e.currentTarget, [
+            { label: 'Ön izle', icon: 'eye', fn: () => view(f) },
             { label: 'İndir', icon: 'download', fn: () => { location.href = `/api/attachments/${f.id}/download`; } },
             { label: 'Klasöre taşı', icon: 'move', fn: async () => { try { if (await moveFiles([f.id], ctx)) load(); } catch (err) { fail(err); } } },
             { label: 'İletiyi aç', icon: 'mail', fn: () => ctx.openMessage(f.message_id) },
           ]))));
+        tr.addEventListener('click', e => { if (!e.target.closest('a, button, input')) view(f); });
         tr.addEventListener('dragstart', e => drag.set(e, 'file', st.sel.has(f.id) ? [...st.sel] : [f.id]));
         return tr;
       }))),
@@ -321,7 +329,9 @@ export function searchView(ctx) {
   const tree = $('#tree'), content = $('#content');
   const input = h('input', { type: 'search', placeholder: 'İletilerde, kişilerde, dosyalarda ve takvimde ara', autofocus: true });
   const body = h('div', { class: 'page-body' });
-  let last = '';
+  let last = '', res = null;
+  const msort = { key: 'date', dir: 'desc' }, fsort = { key: 'date', dir: 'desc' };
+  const who = m => (m.outgoing ? (m.to.map(t => t[0] || t[1]).join(', ') || '') : (m.from_name || m.from_addr || ''));
 
   const section = (title, items) => items.length ? h('div', { class: 'section' }, h('h3', {}, title), items) : null;
   async function run(q) {
@@ -334,16 +344,24 @@ export function searchView(ctx) {
     let r;
     try { r = await get('/search', { q }); } catch (e) { fail(e); return; }
     if (q !== last) return;
+    res = r; draw(q);
+  }
+  function draw(q) {
+    const r = res, redraw = () => draw(q);
+    const files = sortRows(r.files, fsort, f => (fsort.key === 'name' ? f.filename : f[fsort.key]));
+    const msgs = sortRows(r.messages, msort, m => (msort.key === 'from' ? who(m) : msort.key === 'subject' ? m.subject : m.date));
     const none = !r.messages.length && !r.contacts.length && !r.files.length && !r.events.length;
     body.replaceChildren(...(none ? [h('div', { class: 'empty' }, `"${q}" için sonuç bulunamadı`)] : [
       section('Kişiler', r.contacts.map(c => h('div', { class: 'result', onclick: () => ctx.go('contacts', { contact: c.id }) }, icon('user'), h('span', { class: 't' }, c.name)))),
       section('Takvim', r.events.map(e => h('div', { class: 'result', onclick: () => ctx.go('calendar', { date: e.start }) }, icon('calendar'), h('span', { class: 't' }, e.title), h('span', { class: 'muted' }, fmtDate(e.start))))),
-      section('Dosyalar', r.files.map(f => h('div', { class: 'result' }, icon('file'),
-        h('a', { class: 't', href: `/api/attachments/${f.id}/download` }, f.filename), h('span', { class: 'muted' }, fmtSize(f.size)),
-        iconBtn('mail', 'İletiyi aç', () => ctx.openMessage(f.message_id))))),
-      section(`İletiler (${r.total}${r.total > r.messages.length ? ', ilk ' + r.messages.length : ''})`, r.messages.map(m => h('div', { class: 'row' + (m.seen ? '' : ' unread'), onclick: () => ctx.openMessage(m.id) },
+      section('Dosyalar', [h('div', { class: 'cols' }, sortBtn('Dosya', 'name', fsort, false, redraw), h('span', { class: 'grow' }), sortBtn('Boyut', 'size', fsort, true, redraw), sortBtn('Tarih', 'date', fsort, true, redraw)),
+        ...files.map((f, n) => h('div', { class: 'result' }, icon('file'),
+        h('a', { class: 't', href: `/api/attachments/${f.id}/download`, title: 'Ön izle', onclick: e => { e.preventDefault(); openPreview(files, n, ctx); } }, f.filename), h('span', { class: 'muted' }, fmtSize(f.size)),
+        iconBtn('mail', 'İletiyi aç', () => ctx.openMessage(f.message_id))))].slice(r.files.length ? 0 : 1)),
+      section(`İletiler (${r.total}${r.total > r.messages.length ? ', ilk ' + r.messages.length : ''})`, [h('div', { class: 'cols' }, sortBtn('Gönderen', 'from', msort, false, redraw), sortBtn('Konu', 'subject', msort, false, redraw), h('span', { class: 'grow' }), sortBtn('Tarih', 'date', msort, true, redraw)),
+        ...msgs.map(m => h('div', { class: 'row' + (m.seen ? '' : ' unread'), onclick: () => ctx.openMessage(m.id) },
         h('span', {}), h('span', {}), h('span', { class: 'who' }, m.outgoing ? 'Kime: ' + (m.to.map(t => t[0] || t[1]).join(', ') || '—') : (m.from_name || m.from_addr)),
-        h('span', { class: 'when' }, m.has_att ? icon('clip') : null, fmtDate(m.date)), h('span', { class: 'subj' }, m.subject || '(konu yok)'), h('span', { class: 'snip' }, m.snippet)))),
+        h('span', { class: 'when' }, m.has_att ? icon('clip') : null, fmtDate(m.date)), h('span', { class: 'subj' }, m.subject || '(konu yok)'), h('span', { class: 'snip' }, m.snippet)))].slice(r.messages.length ? 0 : 1)),
     ].filter(Boolean)));
   }
   function drawTree() {

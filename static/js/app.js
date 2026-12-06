@@ -53,12 +53,33 @@ async function poll() {
   let jobs;
   try { jobs = (await get('/jobs')).jobs; } catch { schedulePoll(30000); return; }
   let active = false, finished = 0;
+  drawSync(jobs);
   for (const [id, j] of Object.entries(jobs)) {
     if (j.state === 'running') { active = true; running.add(id); }
     else if (running.delete(id)) { finished++; if (j.state === 'done' && j.added) toast(`${j.added} yeni ileti indirildi`, 'ok'); }
   }
   if (active || finished) { accountsCache = null; view?.refreshTree(finished > 0 && viewName !== 'search').catch(() => {}); }
   schedulePoll(active ? 2500 : 30000);
+}
+
+/** Süren indirmeleri hesap başına yüzdeyle gösterir; indirilecek ileti yoksa (olağan denetim) hiçbir şey göstermez. */
+async function drawSync(jobs) {
+  const bar = $('#syncbar');
+  const now = Date.now() / 1000;   // tarama 5 sn'yi geçerse (ilk içe aktarma) o da gösterilir
+  const list = Object.entries(jobs).filter(([, j]) => j.state === 'running' && (j.total > 0 || now - j.started > 5));
+  if (!list.length) { bar.hidden = true; return; }
+  let accounts = [];
+  try { accounts = await ctx.accounts(); } catch { /* ad yerine genel başlık */ }
+  const nf = new Intl.NumberFormat('tr-TR');
+  bar.replaceChildren(...list.map(([id, j]) => {
+    const pct = j.total ? Math.min(100, Math.floor(j.done * 100 / j.total)) : 0;
+    const fill = h('i', {}); fill.style.width = pct + '%';
+    return h('div', { class: 'job' },
+      h('div', { class: 'head' }, h('span', { class: 'who' }, accounts.find(a => String(a.id) === id)?.email || 'İletiler indiriliyor'), h('span', { class: 'pct' }, j.total ? `%${pct}` : '')),
+      h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': pct }, fill),
+      h('div', { class: 'sub' }, j.total ? `${nf.format(j.done)} / ${nf.format(j.total)} ileti${j.folder ? ' · ' + j.folder : ''}` : 'Klasörler taranıyor…'));
+  }));
+  bar.hidden = false;
 }
 
 // ---- takvim uyarıları

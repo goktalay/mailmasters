@@ -1,5 +1,6 @@
 """Oturum açmış kullanıcının API uçları: hesaplar, iletiler, klasörler, kişiler, dosyalar, takvim, arama, gönderim."""
 import base64
+import codecs
 import hashlib
 import html
 import json
@@ -31,6 +32,22 @@ MAIL_ERRORS = {
 SKIP_ROLES = {'all', 'junk', 'trash', 'drafts', 'flagged', 'important'}
 KINDS = {'mail', 'file', 'contact'}
 INLINE_IMAGES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
+# Ön izleme: tarayıcının kendi gösterebildiği türler. Uzantıdan da tanınır, çünkü ekler çoğu kez application/octet-stream gelir.
+PREVIEW_EXT = {
+    'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'gif': 'image/gif', 'webp': 'image/webp', 'pdf': 'application/pdf',
+    'mp3': 'audio/mpeg', 'wav': 'audio/wav', 'ogg': 'audio/ogg', 'm4a': 'audio/mp4', 'mp4': 'video/mp4', 'webm': 'video/webm'}
+PREVIEW_MIMES = set(PREVIEW_EXT.values())
+TEXT_EXT = {'txt', 'csv', 'tsv', 'log', 'md', 'json', 'xml', 'html', 'htm', 'svg', 'css', 'js', 'ini', 'yml', 'yaml', 'ics', 'vcf', 'eml', 'sql', 'py', 'sh'}
+TEXT_PREVIEW_MAX = 256 * 1024
+
+
+def _ext(filename):
+    return (filename or '').rsplit('.', 1)[-1].lower() if '.' in (filename or '') else ''
+
+
+def _preview_mime(filename, mime):
+    """Satır içinde gösterilebilecek tür ya da None. İçerik imzası tutmayan PDF gösterilmez."""
+    return mime if mime in PREVIEW_MIMES else PREVIEW_EXT.get(_ext(filename))
 _CID = re.compile(r'cid:([^"\'\s>)]+)', re.I)
 _REMOTE = re.compile(r'<img\b[^>]*\bsrc\s*=\s*["\']?\s*https?:', re.I)
 _URL = re.compile(r'(https?://[^\s<>"]+)')
@@ -383,6 +400,22 @@ def _where(c, p):
     return ' AND '.join(w), a
 
 
+def _order(p, cols, default):
+    """Sütun başlığından gelen sıralama isteği: yalnız izinli sütunlar; metin artan, sayı ve tarih azalan başlar."""
+    key = p.get('sort') if p.get('sort') in cols else default
+    expr, desc = cols[key]
+    if p.get('dir') in ('asc', 'desc'):
+        desc = p.get('dir') == 'desc'
+    return f"{expr} {'DESC' if desc else 'ASC'}"
+
+
+_WHO = "COALESCE(NULLIF(m.from_name,''), m.from_addr) COLLATE NOCASE"
+MSG_SORT = {'date': ('m.date', True), 'from': (_WHO, False), 'subject': ('m.subject COLLATE NOCASE', False), 'size': ('m.size', True)}
+FILE_SORT = {'date': ('m.date', True), 'name': ('a.filename COLLATE NOCASE', False), 'size': ('a.size', True), 'from': (_WHO, False),
+             'subject': ('m.subject COLLATE NOCASE', False)}
+ADDR_SORT = {'count': ('n', True), 'addr': ('x.addr', False), 'name': ("COALESCE(name,'') COLLATE NOCASE", False)}
+
+
 @router.get('/messages')
 def messages(request: Request, c: Ctx = Depends(ctx)):
     p = request.query_params
@@ -390,7 +423,7 @@ def messages(request: Request, c: Ctx = Depends(ctx)):
     limit = max(1, min(_int(p.get('limit'), 50), 200))
     offset = max(0, _int(p.get('offset'), 0))
     total = c.con.execute(f'SELECT COUNT(*), SUM(m.seen=0) FROM messages m WHERE {where}', args).fetchone()
-    rows = c.con.execute(f'SELECT {LIST_COLS} FROM messages m WHERE {where} ORDER BY m.date DESC, m.id DESC LIMIT ? OFFSET ?',
+    rows = c.con.execute(f'SELECT {LIST_COLS} FROM messages m WHERE {where} ORDER BY {_order(p, MSG_SORT, "date")}, m.id DESC LIMIT ? OFFSET ?',
                          args + [limit, offset]).fetchall()
     return {'messages': [_row(r) for r in rows], 'total': total[0], 'unread': total[1] or 0}
 
@@ -507,7 +540,7 @@ def attachments(request: Request, c: Ctx = Depends(ctx)):
     total = c.con.execute(f'SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE {where}', a).fetchone()[0]
     rows = c.con.execute(
         f'SELECT a.id, a.filename, a.mime, a.size, a.folder_id, a.message_id, m.subject, m.from_name, m.from_addr, m.date '
-        f'FROM attachments a JOIN messages m ON m.id=a.message_id WHERE {where} ORDER BY m.date DESC, a.id DESC LIMIT ? OFFSET ?', a + [limit, offset])
+        f'FROM attachments a JOIN messages m ON m.id=a.message_id WHERE {where} ORDER BY {_order(p, FILE_SORT, "date")}, a.id DESC LIMIT ? OFFSET ?', a + [limit, offset])
     return {'files': [dict(r) for r in rows], 'total': total}
 
 
@@ -516,10 +549,36 @@ def attachment_download(att_id: int, inline: int = 0, c: Ctx = Depends(ctx)):
     r = c.con.execute('SELECT a.filename, a.mime, b.data FROM attachments a JOIN blobs b ON b.sha=a.sha WHERE a.id=?', (att_id,)).fetchone()
     if not r:
         raise Err(404, 'not_found', 'Dosya bulunamadı')
-    show = inline and r['mime'] in INLINE_IMAGES
-    return Response(bytes(r['data']), media_type=r['mime'] if show else 'application/octet-stream', headers={
-        'Content-Disposition': f"{'inline' if show else 'attachment'}; filename*=UTF-8''{urlquote(r['filename'] or 'dosya')}",
+    data = bytes(r['data'])
+    mime = _preview_mime(r['filename'], r['mime']) if inline else None
+    if mime == 'application/pdf' and not data.startswith(b'%PDF-'):
+        mime = None
+    name = f"filename*=UTF-8''{urlquote(r['filename'] or 'dosya')}"
+    if mime == 'application/pdf':     # tarayıcının PDF görüntüleyicisi sandbox altında açılmaz; yalnız kendi sayfamız çerçeveleyebilir
+        return Response(data, media_type=mime, headers={
+            'Content-Disposition': 'inline; ' + name, 'Content-Security-Policy': "frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+            'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'private, max-age=3600'})
+    return Response(data, media_type=mime or 'application/octet-stream', headers={
+        'Content-Disposition': f"{'inline' if mime else 'attachment'}; {name}",
         'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'private, max-age=3600'})
+
+
+@router.get('/attachments/{att_id}/text')
+def attachment_text(att_id: int, c: Ctx = Depends(ctx)):
+    """Metin dosyalarının ön izlemesi: içerik yalnız kaynak olarak döner (HTML / SVG çalıştırılmaz)."""
+    r = c.con.execute('SELECT a.filename, a.mime, a.size, b.data FROM attachments a JOIN blobs b ON b.sha=a.sha WHERE a.id=?', (att_id,)).fetchone()
+    if not r:
+        raise Err(404, 'not_found', 'Dosya bulunamadı')
+    if not (r['mime'].startswith('text/') or r['mime'] in ('application/json', 'application/xml') or _ext(r['filename']) in TEXT_EXT):
+        raise Err(415, 'no_preview', 'Bu dosya türü için ön izleme yok')
+    data = bytes(r['data'][:TEXT_PREVIEW_MAX])
+    if b'\x00' in data[:4096]:
+        raise Err(415, 'no_preview', 'Bu dosya türü için ön izleme yok')
+    try:      # artımlı çözücü: kesilen son harf hata sayılmaz
+        text = codecs.getincrementaldecoder('utf-8-sig')().decode(data, final=False)
+    except UnicodeDecodeError:
+        text = data.decode('cp1254', errors='replace')
+    return {'text': text, 'truncated': r['size'] > TEXT_PREVIEW_MAX}
 
 
 @router.patch('/attachments')
@@ -549,7 +608,7 @@ def contacts(c: Ctx = Depends(ctx)):
 
 
 @router.get('/addresses')
-def addresses(q: str = '', c: Ctx = Depends(ctx)):
+def addresses(request: Request, q: str = '', c: Ctx = Depends(ctx)):
     """Rehbere henüz eklenmemiş, iletilerde geçen adresler (en çok yazışılandan aza)."""
     w, a = '', []
     if q.strip():
@@ -557,7 +616,7 @@ def addresses(q: str = '', c: Ctx = Depends(ctx)):
     rows = c.con.execute(
         "SELECT x.addr, COUNT(DISTINCT x.message_id) n, (SELECT from_name FROM messages WHERE from_addr=x.addr AND from_name!='' LIMIT 1) name "
         'FROM msg_addr x WHERE x.addr NOT IN (SELECT email FROM contact_emails) AND x.addr NOT IN (SELECT email FROM accounts) '
-        f'{w} GROUP BY x.addr ORDER BY n DESC, x.addr LIMIT 300', a)
+        f'{w} GROUP BY x.addr ORDER BY {_order(request.query_params, ADDR_SORT, "count")}, x.addr LIMIT 300', a)
     return {'addresses': [{'email': r['addr'], 'count': r['n'], 'name': r['name'] or ''} for r in rows]}
 
 

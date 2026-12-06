@@ -122,7 +122,7 @@ export function accountWizard(ctx, existing = null) {
       if (!j) return;
       if (j.state === 'running') {
         bar.style.width = (j.total ? Math.round(j.done / j.total * 100) : 3) + '%';
-        text.textContent = j.total ? `${j.done} / ${j.total} ileti indirildi` : 'Klasörler taranıyor…';
+        text.textContent = j.total ? `%${Math.floor(j.done * 100 / j.total)} — ${j.done} / ${j.total} ileti indirildi` : 'Klasörler taranıyor…';
         sub.textContent = j.folder ? `Klasör: ${j.folder}` : '';
         return;
       }

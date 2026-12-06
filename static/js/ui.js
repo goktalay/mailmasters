@@ -173,6 +173,22 @@ export const store = {
   set(k, v) { try { localStorage.setItem('mm.' + k, JSON.stringify(v)); } catch { /* özel pencere */ } },
 };
 
+/** Sıralanabilir sütun başlığı. sort: {key, dir}; aynı sütuna yeniden tıklanınca yön döner. desc: ilk tıklamada azalan mı (tarih, boyut, sayı) */
+export function sortBtn(label, key, sort, desc, onChange) {
+  const on = sort.key === key;
+  return h('button', {
+    type: 'button', class: 'sort' + (on ? ' on' : ''), title: `${label} sütununa göre sırala` + (on ? ' (tekrar tıklayınca ters çevrilir)' : ''),
+    onclick: () => { sort.dir = on ? (sort.dir === 'asc' ? 'desc' : 'asc') : (desc ? 'desc' : 'asc'); sort.key = key; onChange(sort); },
+  }, label, on ? h('span', { class: 'arrow', 'aria-label': sort.dir === 'asc' ? 'artan' : 'azalan' }, sort.dir === 'asc' ? '▲' : '▼') : null);
+}
+export const sortTh = (label, key, sort, desc, onChange, cls) =>
+  h('th', { class: cls, 'aria-sort': sort.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : null }, sortBtn(label, key, sort, desc, onChange));
+/** Sunucudan gelmiş kısa listeyi tarayıcıda sıralar (arama sonuçları). val: satırdan karşılaştırılacak değeri verir */
+export function sortRows(rows, sort, val) {
+  const d = sort.dir === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => { const x = val(a), y = val(b); return d * (typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'tr', { sensitivity: 'base' })); });
+}
+
 /** Sürükle-bırak yükü (ileti ya da dosya kimlikleri) */
 export const drag = {
   set(e, type, ids) { e.dataTransfer.setData('application/x-mm', JSON.stringify({ type, ids })); e.dataTransfer.effectAllowed = 'move'; drag.cur = { type, ids }; },

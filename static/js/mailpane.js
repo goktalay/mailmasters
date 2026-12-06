@@ -1,7 +1,8 @@
 // İleti listesi + okuyucu. Hesap, klasör, kişi ve arama görünümleri aynı bileşeni farklı süzgeçlerle kullanır.
 import { get, patch, post } from './api.js';
 import { pickFolder } from './tree.js';
-import { btn, confirmBox, drag, fail, fmtDate, fmtFull, fmtSize, h, icon, iconBtn, menu, modal, person, toast } from './ui.js';
+import { openPreview } from './preview.js';
+import { btn, confirmBox, drag, fail, fmtDate, fmtFull, fmtSize, h, icon, iconBtn, menu, modal, person, sortBtn, store, toast } from './ui.js';
 
 const QUICK = [['all', 'Tümü'], ['unread', 'Okunmamış'], ['flagged', 'Yıldızlı'], ['att', 'Ekli']];
 
@@ -80,8 +81,9 @@ export async function renderReader(box, id, ctx, hooks = {}) {
     m.bcc.length ? h('div', { class: 'line' }, 'Gizli: ' + m.bcc.map(person).join(', ')) : null,
     h('div', { class: 'line' }, fmtFull(m.date)));
 
-  const atts = m.attachments.length ? h('div', { class: 'atts' }, m.attachments.map(a => h('span', { class: 'att' },
-    icon('file'), h('a', { class: 'name', href: `/api/attachments/${a.id}/download`, title: a.filename }, a.filename), h('span', { class: 'size' }, fmtSize(a.size)),
+  const atts = m.attachments.length ? h('div', { class: 'atts' }, m.attachments.map((a, n) => h('span', { class: 'att' },
+    icon('file'), h('a', { class: 'name', href: `/api/attachments/${a.id}/download`, title: `${a.filename} — ön izle`, onclick: e => { e.preventDefault(); openPreview(m.attachments, n, ctx); } }, a.filename), h('span', { class: 'size' }, fmtSize(a.size)),
+    h('a', { class: 'icon-btn', href: `/api/attachments/${a.id}/download`, title: 'İndir', 'aria-label': 'İndir' }, icon('download')),
     iconBtn('move', 'Dosya klasörüne taşı', () => moveFiles([a.id], ctx).catch(fail))))) : null;
   const evs = m.events.length ? h('div', { class: 'atts' }, m.events.map(e => h('span', { class: 'chip', onclick: () => ctx.go('calendar', { date: e.start }) },
     icon('calendar'), `${e.title} — ${fmtFull(e.start)}`))) : null;
@@ -97,7 +99,8 @@ export function openMessage(id, ctx) {
 }
 
 export function mailPane(ctx) {
-  const st = { filter: {}, title: '', quick: 'all', from: '', to: '', items: [], total: 0, unread: 0, sel: new Set(), openId: null, loading: false, header: null };
+  const st = { filter: {}, title: '', quick: 'all', from: '', to: '', items: [], total: 0, unread: 0, sel: new Set(), openId: null, loading: false, header: null,
+    sort: store.get('sort.mail', { key: 'date', dir: 'desc' }) };
   const titleEl = h('h2', {}), countEl = h('span', { class: 'n' });
   const chips = h('div', { class: 'chips' });
   const dateFrom = h('input', { type: 'date', title: 'Başlangıç tarihi', onchange: () => { st.from = dateFrom.value; reload(); } });
@@ -106,13 +109,14 @@ export function mailPane(ctx) {
   const bulk = h('div', { class: 'bulk', hidden: true });
   const rows = h('div', { class: 'rows' });
   const selectAll = h('input', { type: 'checkbox', title: 'Tümünü seç', onchange: () => { st.sel = new Set(selectAll.checked ? st.items.map(m => m.id) : []); drawRows(); drawBulk(); } });
+  const cols = h('div', { class: 'cols' });
   const headerSlot = h('div', {});
   const listEl = h('div', { class: 'list' }, headerSlot,
     h('div', { class: 'list-head' },
       h('div', { class: 'list-title' }, iconBtn('menu', 'Klasörler', () => ctx.pane('tree'), 'only-narrow'), selectAll, titleEl, countEl,
         iconBtn('calendar', 'Tarihe göre süz', () => { dates.hidden = !dates.hidden; }), iconBtn('refresh', 'Yenile', () => { ctx.syncAll(); reload(); })),
       chips, dates, bulk),
-    rows);
+    cols, rows);
   const readerEl = h('div', { class: 'reader' });
   const el = h('div', { class: 'mail' }, listEl, readerEl);
 
@@ -120,6 +124,12 @@ export function mailPane(ctx) {
 
   function drawChips() {
     chips.replaceChildren(...QUICK.map(([k, label]) => h('button', { type: 'button', class: 'chip' + (st.quick === k ? ' on' : ''), onclick: () => { st.quick = k; drawChips(); reload(); } }, label)));
+  }
+
+  function drawCols() {
+    const on = () => { store.set('sort.mail', st.sort); drawCols(); reload(); };
+    cols.replaceChildren(sortBtn('Gönderen', 'from', st.sort, false, on), sortBtn('Konu', 'subject', st.sort, false, on), h('span', { class: 'grow' }),
+      sortBtn('Boyut', 'size', st.sort, true, on), sortBtn('Tarih', 'date', st.sort, true, on));
   }
 
   function drawBulk() {
@@ -172,7 +182,7 @@ export function mailPane(ctx) {
     try {
       const r = await get('/messages', {
         ...st.filter, unread: st.quick === 'unread', flagged: st.quick === 'flagged', att: st.quick === 'att',
-        date_from: st.from ? dayStart(st.from) : null, date_to: st.to ? dayStart(st.to) + 86400 : null, limit: 50, offset: reset ? 0 : st.items.length,
+        date_from: st.from ? dayStart(st.from) : null, date_to: st.to ? dayStart(st.to) + 86400 : null, limit: 50, offset: reset ? 0 : st.items.length, sort: st.sort.key, dir: st.sort.dir,
       });
       st.items = reset ? r.messages : st.items.concat(r.messages);
       st.total = r.total; st.unread = r.unread;
@@ -204,7 +214,7 @@ export function mailPane(ctx) {
       st.filter = filter; st.title = title; st.emptyText = opts.empty; st.quick = 'all';
       titleEl.textContent = title;
       headerSlot.replaceChildren(...(opts.header ? [opts.header] : []));
-      drawChips();
+      drawChips(); drawCols();
       return reload();
     },
     reload: () => reload(true),
