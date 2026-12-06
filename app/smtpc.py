@@ -28,7 +28,7 @@ class _Tls(smtplib.SMTP_SSL):
 
     def _get_socket(self, host, port, timeout):
         sock = socket.create_connection((self.ip, port), timeout)
-        return self.context.wrap_socket(sock, server_hostname=self._host)
+        return self.context.wrap_socket(sock, server_hostname=host)
 
 
 def _open(acc, password):
@@ -42,12 +42,13 @@ def _open(acc, password):
         else:
             s = _Plain(timeout=config.NET_TIMEOUT_S)
         s.ip = ip
+        s._host = acc['smtp_host']   # STARTTLS sertifika denetimi bu adı kullanır (connect() ile bağlanınca smtplib kendisi atamaz)
         s.connect(acc['smtp_host'], int(acc['smtp_port']))
         s.ehlo()
         if acc['smtp_sec'] == 'starttls':
             s.starttls(context=ssl.create_default_context())
             s.ehlo()
-    except (OSError, smtplib.SMTPException) as e:
+    except (OSError, smtplib.SMTPException, ValueError) as e:
         raise SmtpError('connect_failed', str(e)[:200])
     try:
         if s.has_extn('auth'):
@@ -60,7 +61,7 @@ def _open(acc, password):
     except smtplib.SMTPAuthenticationError as e:
         s.close()
         raise SmtpError('auth_failed', str(e)[:200])
-    except (OSError, smtplib.SMTPException) as e:
+    except (OSError, smtplib.SMTPException, ValueError) as e:
         s.close()
         raise SmtpError('connect_failed', str(e)[:200])
     return s
@@ -102,7 +103,7 @@ def send(acc, password, msg, recipients):
         refused = s.send_message(msg, from_addr=acc['email'], to_addrs=recipients)
     except smtplib.SMTPRecipientsRefused:
         raise SmtpError('recipients_refused')
-    except (OSError, smtplib.SMTPException) as e:
+    except (OSError, smtplib.SMTPException, ValueError) as e:
         raise SmtpError('send_failed', str(e)[:200])
     finally:
         try:
