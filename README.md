@@ -42,4 +42,4 @@ MM_DEV_LOGIN=1 MM_ALLOW_PRIVATE_HOSTS=1 MM_COOKIE_SECURE=0 ./run-mailmasters.sh
 `v1.2.3` biçiminde etiket gönderilince `release.yml` testleri çalıştırır, paketi oluşturur ve
 mastertool.download'a yükler (depo secret'ı: `MAILMASTERS_RELEASE_KEY`). Sunucu yeni paketi görünce
 `deploy/mailmasters/deploy.sh` ile kendiliğinden yayımlar; sağlık denetimi geçmezse önceki sürüme döner.
-İlk kurulum: `deploy/mailmasters/install.sh`.
+İlk kurulum (sunucuda tek komut): `deploy/mailmasters/bootstrap.sh`.
