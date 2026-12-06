@@ -117,10 +117,10 @@ def _folders_public(c, account_id):
 
 
 @router.get('/providers')
-def provider_guess(email: str, c: Ctx = Depends(ctx)):
+def provider_guess(email: str, provider: str = '', c: Ctx = Depends(ctx)):
     if '@' not in email:
         raise Err(422, 'invalid', 'E-posta adresi geçersiz')
-    return providers.guess(email)
+    return providers.guess(email, provider or None, mx=True) | {'choices': providers.CHOICES}
 
 
 @router.get('/accounts')
@@ -136,7 +136,8 @@ def account_add(body: dict = Body(...), c: Ctx = Depends(ctx)):
         raise Err(422, 'invalid', 'E-posta adresi ve parola gerekli')
     if c.con.execute('SELECT 1 FROM accounts WHERE email=?', (email,)).fetchone():
         raise Err(409, 'exists', 'Bu e-posta adresi zaten ekli')
-    g = providers.guess(email)
+    chosen = str(body.get('provider') or '')
+    g = providers.guess(email, chosen if chosen in providers.PRESETS or chosen == 'custom' else None)
     acc = {'email': email, 'name': str(body.get('name') or '').strip()[:100], 'provider': g['provider'],
            'username': str(body.get('username') or email).strip()}
     for k in ('imap_host', 'smtp_host'):

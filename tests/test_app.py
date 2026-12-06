@@ -47,6 +47,18 @@ class Units(unittest.TestCase):
         self.assertEqual(store.fts_query('fatura "2024" OR'), '"fatura"* "2024"* "OR"*')
         self.assertEqual(store.fts_query('  ***  '), '')
 
+    def test_providers(self):
+        from app import providers
+        self.assertEqual(providers.guess('a@gmail.com')['provider'], 'gmail')
+        self.assertEqual(providers.guess('a@sirket.com.tr')['provider'], 'custom')
+        g = providers.guess('a@sirket.com.tr', 'gmail')   # kullanıcı seçimi alan adı tahmininin önüne geçer
+        self.assertEqual((g['provider'], g['imap_host'], g['smtp_host'], g['detected']), ('gmail', 'imap.gmail.com', 'smtp.gmail.com', 'choice'))
+        self.assertEqual(providers.guess('a@gmail.com', 'custom')['imap_host'], 'imap.gmail.com')
+        self.assertEqual(providers.from_mx('x', lambda d: ['aspmx.l.google.com', 'alt1.aspmx.l.google.com']), 'gmail')
+        self.assertEqual(providers.from_mx('x', lambda d: ['sirket-com-tr.mail.protection.outlook.com']), 'outlook')
+        self.assertIsNone(providers.from_mx('x', lambda d: ['mail.sirket.com.tr']))
+        self.assertIsNone(providers.from_mx('x', lambda d: 1 / 0))
+
     def test_seal_and_hosts(self):
         self.assertEqual(security.unseal(security.seal('gizli parola')), 'gizli parola')
         os.environ['MM_ALLOW_PRIVATE_HOSTS'] = '0'

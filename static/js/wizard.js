@@ -23,6 +23,10 @@ export function accountWizard(ctx, existing = null) {
     const name = h('input', { maxLength: 100, placeholder: 'Gönderdiğiniz iletilerde görünen ad' });
     const password = h('input', { type: 'password', required: true, autocomplete: 'new-password' });
     const info = h('div', { class: 'msg', hidden: true });
+    const PROVIDERS = [['', 'Otomatik algıla'], ['gmail', 'Gmail / Google Workspace'], ['outlook', 'Outlook / Microsoft 365'], ['yahoo', 'Yahoo'], ['icloud', 'iCloud'],
+      ['yandex', 'Yandex'], ['custom', 'Diğer (IMAP / SMTP)']];
+    const provider = sel(PROVIDERS, '');
+    let manual = false, current = '';
     const username = h('input', { autocomplete: 'off' });
     const ih = h('input', {}), ip = h('input', { type: 'number', value: 993 }), is = sel(SEC, 'ssl');
     const sh = h('input', {}), sp = h('input', { type: 'number', value: 465 }), ss = sel(SEC, 'ssl');
@@ -35,23 +39,28 @@ export function accountWizard(ctx, existing = null) {
     let guessed = '';
     async function guess() {
       const v = email.value.trim().toLowerCase();
-      if (!v.includes('@') || v === guessed) return;
-      guessed = v;
+      const key = v + '|' + (manual ? provider.value : '');
+      if (!v.includes('@') || key === guessed) return;
+      guessed = key;
       try {
-        const g = await get('/providers', { email: v });
+        const g = await get('/providers', { email: v, provider: manual ? provider.value : '' });
+        current = g.provider;
+        if (!manual) provider.value = g.detected === 'guess' ? '' : g.provider;
         ih.value = g.imap_host; ip.value = g.imap_port; is.value = g.imap_sec; sh.value = g.smtp_host; sp.value = g.smtp_port; ss.value = g.smtp_sec;
         info.hidden = false; info.className = 'msg' + (g.oauth_only ? ' warn' : '');
-        if (g.oauth_only) info.replaceChildren('Microsoft, kişisel Outlook/Hotmail hesaplarında parolayla bağlantıyı kapattı. Bu hesap türü şimdilik eklenemeyebilir.');
+        const how = g.detected === 'mx' ? `Bu alan adının postası ${g.label} üzerinde barınıyor. ` : '';
+        if (g.oauth_only) info.replaceChildren(how, 'Microsoft, Outlook / Microsoft 365 hesaplarında parolayla bağlantıyı çoğunlukla kapalı tutar. Bu hesap türü şimdilik eklenemeyebilir.');
         else if (g.app_password) {
-          info.replaceChildren(`${g.label} hesapları normal parolayla değil, hesabınızdan üreteceğiniz "uygulama şifresi" ile bağlanır. `,
+          info.replaceChildren(how, `${g.label} hesapları normal parolayla değil, hesabınızdan üreteceğiniz "uygulama şifresi" ile bağlanır. `,
             g.help ? h('a', { href: g.help, target: '_blank', rel: 'noopener' }, 'Uygulama şifresi oluştur') : null);
-        } else { info.replaceChildren('Sunucu ayarlarını alan adından tahmin ettik. Bağlantı kurulamazsa Gelişmiş sunucu ayarları\'ndan düzeltin.'); }
+        } else { info.replaceChildren('Sunucu ayarlarını alan adından tahmin ettik. Postanız Gmail gibi bir sağlayıcıdaysa yukarıdan seçin; değilse bağlantı kurulamazsa Gelişmiş sunucu ayarları\'ndan düzeltin.'); }
       } catch { /* tahmin isteğe bağlı */ }
     }
     email.addEventListener('blur', guess);
+    provider.addEventListener('change', () => { manual = provider.value !== ''; guess(); });
     const go = h('button', { class: 'btn primary', type: 'submit' }, 'Bağlan');
     const form = h('form', { style: 'display:grid;gap:12px' },
-      h('label', {}, 'E-posta adresi', email), h('label', {}, 'Görünen ad', name), h('label', {}, 'Parola ya da uygulama şifresi', password), info, adv, err,
+      h('label', {}, 'E-posta adresi', email), h('label', {}, 'Sağlayıcı', provider), h('label', {}, 'Görünen ad', name), h('label', {}, 'Parola ya da uygulama şifresi', password), info, adv, err,
       h('div', { style: 'display:flex;justify-content:flex-end' }, go));
     form.addEventListener('submit', async e => {
       e.preventDefault();
@@ -59,7 +68,7 @@ export function accountWizard(ctx, existing = null) {
       go.disabled = true; go.textContent = 'Bağlanılıyor…'; err.hidden = true;
       try {
         const r = await post('/accounts', {
-          email: email.value.trim(), name: name.value.trim(), password: password.value, username: username.value.trim() || null,
+          email: email.value.trim(), name: name.value.trim(), password: password.value, username: username.value.trim() || null, provider: current,
           imap_host: ih.value.trim(), imap_port: Number(ip.value), imap_sec: is.value, smtp_host: sh.value.trim(), smtp_port: Number(sp.value), smtp_sec: ss.value,
         });
         stepFolders(r.account, r.folders);
