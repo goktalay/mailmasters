@@ -1,0 +1,250 @@
+"""Uçtan uca testler: sahte IMAP/SMTP sunucusuna karşı hesap ekleme, içe aktarma, görünümler, gönderme."""
+import json
+import os
+import tempfile
+import time
+import unittest
+
+_tmp = tempfile.mkdtemp(prefix='mm-test-')
+os.environ.update(MM_DATA_DIR=_tmp, MM_DEV_LOGIN='1', MM_ALLOW_PRIVATE_HOSTS='1', MM_SYNC_INTERVAL_S='0', MM_COOKIE_SECURE='0')
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import imapc, mailparse, security, store, sync  # noqa: E402
+from app.main import app  # noqa: E402
+from tests import fakemail  # noqa: E402
+
+H = {'X-MM': '1'}
+
+
+def wait(cond, timeout=15):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+class Units(unittest.TestCase):
+    def test_utf7(self):
+        for s in ('INBOX', 'Gönderilmiş Öğeler', 'A&B', 'Çöp/İş', '日本語'):
+            self.assertEqual(imapc.utf7_decode(imapc.utf7_encode(s)), s)
+        self.assertEqual(imapc.utf7_encode('Özel'), '&ANY-zel')
+
+    def test_parse(self):
+        raw = fakemail.make('Ayşe Yılmaz <AYSE@ornek.test>', 'ben@ornek.test', 'Şöyle bir konu', 'düz metin', '<p>zengin <b>metin</b></p>',
+                            1700000000, [('rapor.pdf', 'application/pdf', b'%PDF')], inline=('logo1', fakemail.PNG))
+        p = mailparse.parse(raw)
+        self.assertEqual((p['from_name'], p['from_addr'], p['subject']), ('Ayşe Yılmaz', 'ayse@ornek.test', 'Şöyle bir konu'))
+        self.assertEqual(p['date'], 1700000000)
+        self.assertEqual(sorted((a['filename'], a['inline']) for a in p['attachments'])[-1], ('rapor.pdf', 0))
+        self.assertTrue(any(a['inline'] and a['cid'] == 'logo1' for a in p['attachments']))
+        self.assertEqual(mailparse.parse(b'bozuk veri \xff\xfe')['subject'], '')
+        self.assertIn('zengin metin', mailparse.html_to_text('<style>x{}</style><p>zengin <b>metin</b></p><script>alert(1)</script>'))
+
+    def test_fts_query(self):
+        self.assertEqual(store.fts_query('fatura "2024" OR'), '"fatura"* "2024"* "OR"*')
+        self.assertEqual(store.fts_query('  ***  '), '')
+
+    def test_seal_and_hosts(self):
+        self.assertEqual(security.unseal(security.seal('gizli parola')), 'gizli parola')
+        os.environ['MM_ALLOW_PRIVATE_HOSTS'] = '0'
+        from app import config
+        config.ALLOW_PRIVATE_HOSTS = False
+        try:
+            for host, port in (('127.0.0.1', 993), ('localhost', 993), ('10.0.0.5', 993), ('169.254.169.254', 993)):
+                with self.assertRaises(security.HostError):
+                    security.vet_host(host, port, security.IMAP_PORTS)
+            with self.assertRaises(security.HostError):
+                security.vet_host('imap.gmail.com', 22, security.IMAP_PORTS)
+        finally:
+            config.ALLOW_PRIVATE_HOSTS = True
+
+
+class Flow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.world = fakemail.World()
+        fakemail.seed(cls.world, 45)
+        cls.imap_port, cls.smtp_port, cls.close = fakemail.serve(cls.world)
+        cls.c = TestClient(app)
+        r = cls.c.post('/api/session/dev', json={'email': 'kullanici@ornek.test'}, headers=H)
+        assert r.status_code == 200, r.text
+        r = cls.c.post('/api/accounts', headers=H, json=cls.account_body())
+        assert r.status_code == 200, r.text
+        cls.acc = r.json()['account']['id']
+        cls.folders = {f['path']: f for f in r.json()['folders']}
+        ids = [f['id'] for f in r.json()['folders'] if f['selected']]
+        assert cls.c.post(f'/api/accounts/{cls.acc}/import', headers=H, json={'folder_ids': ids}).status_code == 200
+        assert wait(lambda: cls.c.get('/api/jobs').json()['jobs'][str(cls.acc)]['state'] in ('done', 'error'))
+
+    @classmethod
+    def account_body(cls, **kw):
+        return {'email': 'demo@ornek.test', 'name': 'Demo Kullanıcı', 'password': 'demo', 'imap_host': '127.0.0.1', 'imap_port': cls.imap_port,
+                'imap_sec': 'none', 'smtp_host': '127.0.0.1', 'smtp_port': cls.smtp_port, 'smtp_sec': 'none', **kw}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.close()
+
+    def resync(self):
+        self.c.post(f'/api/accounts/{self.acc}/sync', headers=H)
+        self.assertTrue(wait(lambda: self.c.get('/api/jobs').json()['jobs'][str(self.acc)]['state'] in ('done', 'error')))
+        self.assertEqual(self.c.get('/api/jobs').json()['jobs'][str(self.acc)]['state'], 'done')
+
+    def test_01_guards(self):
+        anon = TestClient(app)
+        self.assertEqual(anon.get('/api/messages').status_code, 401)
+        self.assertEqual(self.c.post('/api/folders', json={'kind': 'mail', 'name': 'x'}).status_code, 403)     # X-MM başlığı yok
+        self.assertEqual(self.c.get('/api/olmayan').status_code, 404)
+        self.assertIn("script-src 'self'", self.c.get('/').headers['content-security-policy'])
+        self.assertEqual(self.c.post('/api/accounts', headers=H, json=self.account_body()).json()['code'], 'exists')
+        r = self.c.post('/api/accounts', headers=H, json=self.account_body(email='baska@ornek.test', username='demo@ornek.test', password='yanlis'))
+        self.assertEqual((r.status_code, r.json()['code']), (422, 'auth_failed'))
+
+    def test_02_import(self):
+        job = self.c.get('/api/jobs').json()['jobs'][str(self.acc)]
+        self.assertEqual((job['state'], job['added'], job['done']), ('done', 47, 47))
+        self.assertFalse(self.folders['Spam']['selected'])
+        self.assertEqual(self.folders['Projeler/Özel']['name'], 'Özel')
+        tree = self.c.get('/api/tree/accounts').json()['accounts'][0]
+        inbox = next(f for f in tree['folders'] if f['role'] == 'inbox')
+        self.assertEqual((inbox['count'], inbox['unread'], tree['total']), (45, 15, 47))
+        r = self.c.get('/api/messages', params={'rfolder': inbox['id'], 'limit': 10}).json()
+        self.assertEqual((r['total'], len(r['messages'])), (45, 10))
+        self.assertTrue(all(a['date'] >= b['date'] for a, b in zip(r['messages'], r['messages'][1:])))
+        self.assertEqual(self.c.get('/api/messages', params={'rfolder': inbox['id'], 'unread': '1'}).json()['total'], 15)
+        self.assertEqual(self.c.get('/api/messages', params={'box': 'sent'}).json()['total'], 1)
+        self.resync()
+        self.assertEqual(self.c.get('/api/jobs').json()['jobs'][str(self.acc)]['added'], 0)
+
+    def test_03_read_and_flags(self):
+        m = self.c.get('/api/messages', params={'q': 'teklif', 'att': '1'}).json()['messages'][0]
+        full = self.c.get(f'/api/messages/{m["id"]}').json()
+        self.assertEqual(full['attachments'][0]['mime'], 'application/pdf')
+        self.assertTrue(full['has_html'])
+        body = self.c.get(f'/api/messages/{m["id"]}/body')
+        self.assertIn("default-src 'none'", body.headers['content-security-policy'])
+        self.assertIn('sandbox', body.headers['content-security-policy'])
+        self.assertIn('Madde bir', body.text)
+        dl = self.c.get(f'/api/attachments/{full["attachments"][0]["id"]}/download')
+        self.assertTrue(dl.content.startswith(b'%PDF'))
+        self.assertIn('attachment', dl.headers['content-disposition'])
+        unread = self.c.get('/api/messages', params={'unread': '1'}).json()['messages'][0]
+        self.assertEqual(self.c.patch('/api/messages', headers=H, json={'ids': [unread['id']], 'seen': True, 'flagged': True}).status_code, 200)
+        sync._pool.submit(lambda: None).result()
+        uid_seen = lambda: any({'\\Seen', '\\Flagged'} <= x['flags'] and b'seed-' in x['raw'] for x in self.world.boxes['INBOX'].msgs)
+        self.assertTrue(wait(uid_seen))
+        self.assertEqual(self.c.get('/api/messages', params={'box': 'flagged'}).json()['total'], 1)
+
+    def test_04_server_flag_change_and_new_mail(self):
+        box = self.world.boxes['INBOX']
+        target = next(x for x in box.msgs if '\\Seen' not in x['flags'])
+        target['flags'].add('\\Seen')
+        box.add(fakemail.make('Yeni Kişi <yeni@baska.test>', 'demo@ornek.test', 'Taze ileti zürafa', 'Eşsiz sözcük: kelebekxyz', None, time.time(),
+                              msgid='<taze-1@baska.test>'))
+        before = self.c.get('/api/messages', params={'unread': '1'}).json()['total']
+        self.resync()
+        self.assertEqual(self.c.get('/api/messages', params={'unread': '1'}).json()['total'], before)      # biri okundu, biri yeni geldi
+        hit = self.c.get('/api/search', params={'q': 'kelebekxyz'}).json()
+        self.assertEqual((hit['total'], hit['messages'][0]['subject']), (1, 'Taze ileti zürafa'))
+        self.assertEqual(self.c.get('/api/search', params={'q': 'zurafa'}).json()['total'], 1)           # aksansız arama
+
+    def test_05_own_folders(self):
+        a = self.c.post('/api/folders', headers=H, json={'kind': 'mail', 'name': 'Müşteriler'}).json()['id']
+        b = self.c.post('/api/folders', headers=H, json={'kind': 'mail', 'name': 'Önemli', 'parent_id': a}).json()['id']
+        self.assertEqual(self.c.patch(f'/api/folders/{a}', headers=H, json={'parent_id': b}).json()['code'], 'cycle')
+        ids = [m['id'] for m in self.c.get('/api/messages', params={'addr': 'mehmet@firma.test'}).json()['messages']]
+        self.assertEqual(len(ids), 9)
+        self.c.patch('/api/messages', headers=H, json={'ids': ids, 'folder_id': b})
+        t = self.c.get('/api/tree/folders', params={'kind': 'mail'}).json()
+        self.assertEqual(next(f for f in t['folders'] if f['id'] == b)['count'], 9)
+        self.assertEqual(self.c.get('/api/messages', params={'folder': b}).json()['total'], 9)
+        self.assertEqual(self.c.get('/api/messages', params={'folder': 'none'}).json()['total'], t['none']['count'])
+        self.c.delete(f'/api/folders/{a}', headers=H)
+        self.assertEqual(self.c.get('/api/tree/folders', params={'kind': 'mail'}).json()['folders'], [])
+        self.assertEqual(self.c.get('/api/messages', params={'addr': 'mehmet@firma.test'}).json()['total'], 9)     # iletiler silinmez
+
+    def test_06_contacts(self):
+        addrs = self.c.get('/api/addresses').json()['addresses']
+        self.assertEqual(addrs[0]['count'], 10)
+        self.assertNotIn('demo@ornek.test', [x['email'] for x in addrs])
+        g = self.c.post('/api/folders', headers=H, json={'kind': 'contact', 'name': 'İş'}).json()['id']
+        cid = self.c.post('/api/contacts', headers=H, json={'name': 'Firma Ekibi', 'folder_id': g, 'emails': ['mehmet@firma.test']}).json()['id']
+        self.c.patch(f'/api/contacts/{cid}', headers=H, json={'add_email': 'CAN@firma.test'})
+        con = self.c.get('/api/contacts').json()['contacts'][0]
+        self.assertEqual((con['count'], len(con['emails'])), (18, 2))
+        self.assertEqual(self.c.get('/api/messages', params={'contact': cid}).json()['total'], 18)
+        self.assertNotIn('can@firma.test', [x['email'] for x in self.c.get('/api/addresses').json()['addresses']])
+        self.assertEqual(self.c.get('/api/search', params={'q': 'firma ekibi'}).json()['contacts'][0]['id'], cid)
+
+    def test_07_files(self):
+        files = self.c.get('/api/attachments').json()
+        self.assertEqual(files['total'], 11 + 8 + 1)
+        f = self.c.post('/api/folders', headers=H, json={'kind': 'file', 'name': 'Teklifler'}).json()['id']
+        pdfs = [x['id'] for x in self.c.get('/api/attachments', params={'type': 'application/pdf'}).json()['files']]
+        self.c.patch('/api/attachments', headers=H, json={'ids': pdfs, 'folder_id': f})
+        self.assertEqual(self.c.get('/api/attachments', params={'folder': f}).json()['total'], 11)
+        self.assertEqual(self.c.get('/api/attachments', params={'folder': 'none'}).json()['total'], 9)
+        self.assertEqual(self.c.get('/api/tree/folders', params={'kind': 'file'}).json()['folders'][0]['count'], 11)
+
+    def test_08_calendar(self):
+        m = self.c.get('/api/messages', params={'limit': 1}).json()['messages'][0]
+        now = int(time.time())
+        e = self.c.post('/api/events', headers=H, json={'title': 'Sunum provası', 'start': now + 3600, 'end': now + 7200, 'message_id': m['id'],
+                                                         'remind_at': now - 5}).json()['id']
+        self.assertEqual(len(self.c.get('/api/events', params={'start': now, 'end': now + 86400}).json()['events']), 1)
+        self.assertEqual(self.c.get('/api/events', params={'start': now + 86400, 'end': now + 2 * 86400}).json()['events'], [])
+        self.assertEqual(self.c.get('/api/events/due').json()['events'][0]['id'], e)
+        self.c.patch(f'/api/events/{e}', headers=H, json={'reminded': True})
+        self.assertEqual(self.c.get('/api/events/due').json()['events'], [])
+        self.assertEqual(self.c.get(f'/api/messages/{m["id"]}').json()['events'][0]['title'], 'Sunum provası')
+
+    def test_09_send_and_drafts(self):
+        payload = {'account_id': self.acc, 'to': ['Ayşe Yılmaz <ayse@ornek.test>'], 'cc': [], 'bcc': ['gizli@ornek.test'],
+                   'subject': 'Deneme gönderimi', 'html': '<p>Merhaba <b>dünya</b></p>'}
+        d = self.c.post('/api/drafts', headers=H, data={'payload': json.dumps(payload)}).json()['id']
+        self.assertEqual(self.c.get('/api/messages', params={'box': 'drafts'}).json()['total'], 1)
+        self.assertIn('<b>dünya</b>', self.c.get(f'/api/messages/{d}').json()['body_html'])
+        payload['draft_id'] = d
+        r = self.c.post('/api/send', headers=H, data={'payload': json.dumps(payload)}, files=[('files', ('not.txt', b'ek icerigi', 'text/plain'))])
+        self.assertEqual(r.status_code, 200, r.text)
+        frm, rcpt, raw = self.world.sent[-1]
+        self.assertEqual((frm, sorted(rcpt)), ('demo@ornek.test', ['ayse@ornek.test', 'gizli@ornek.test']))
+        self.assertNotIn(b'gizli@ornek.test', raw)
+        self.assertIn(b'not.txt', raw)
+        self.assertEqual(self.c.get('/api/messages', params={'box': 'drafts'}).json()['total'], 0)
+        self.assertTrue(wait(lambda: len(self.world.boxes['Sent'].msgs) == 2))
+        self.assertTrue(wait(lambda: self.c.get('/api/jobs').json()['jobs'][str(self.acc)]['state'] == 'done'))
+        sent = self.c.get('/api/messages', params={'box': 'sent', 'q': 'gönderimi'}).json()
+        self.assertEqual(sent['total'], 1)                                    # Gönderilenler'den gelen kopya ikinci kez eklenmez
+        self.assertEqual(self.c.get(f'/api/messages/{sent["messages"][0]["id"]}').json()['bcc'], [['', 'gizli@ornek.test']])
+        bad = self.c.post('/api/send', headers=H, data={'payload': json.dumps({**payload, 'to': ['bozuk adres'], 'bcc': []})})
+        self.assertEqual(bad.json()['code'], 'bad_recipient')
+
+    def test_10_trash(self):
+        ids = [m['id'] for m in self.c.get('/api/messages', params={'addr': 'fatura@saglayici.test'}).json()['messages']]
+        total = self.c.get('/api/messages').json()['total']
+        self.c.patch('/api/messages', headers=H, json={'ids': ids, 'deleted': True})
+        self.assertEqual(self.c.get('/api/messages').json()['total'], total - len(ids))
+        self.assertEqual(self.c.get('/api/messages', params={'box': 'trash'}).json()['total'], len(ids))
+        self.assertEqual(self.c.post('/api/messages/purge', headers=H, json={'all': True}).json()['deleted'], len(ids))
+        self.assertEqual(self.c.get('/api/search', params={'q': 'saglayici'}).json()['total'], 0)
+        self.resync()
+        self.assertEqual(self.c.get('/api/messages', params={'addr': 'fatura@saglayici.test'}).json()['total'], 0)
+
+    def test_11_isolation_and_delete(self):
+        other = TestClient(app)
+        other.post('/api/session/dev', json={'email': 'ikinci@ornek.test'}, headers=H)
+        self.assertEqual(other.get('/api/messages').json()['total'], 0)
+        self.assertEqual(other.get(f'/api/messages/{1}').status_code, 404)
+        self.assertEqual(self.c.delete(f'/api/accounts/{self.acc}', headers=H).status_code, 200)
+        self.assertEqual(self.c.get('/api/messages').json()['total'], 0)
+        self.assertEqual(self.c.get('/api/attachments').json()['total'], 0)
+        self.assertEqual(self.c.delete('/api/session', headers=H).status_code, 200)
+        self.assertEqual(self.c.get('/api/me').status_code, 401)
+
+
+if __name__ == '__main__':
+    unittest.main()

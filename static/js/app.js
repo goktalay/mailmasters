@@ -1,0 +1,109 @@
+// Mail Masters uygulama kabuğu: oturum, görünüm geçişi, arka plan eşitleme takibi, takvim uyarıları.
+import { del, get, patch, post, setExpiredHandler } from './api.js';
+import { initLogin } from './auth.js';
+import { calendarView } from './calendar.js';
+import { compose } from './compose.js';
+import { openMessage } from './mailpane.js';
+import { $, fail, h, icon, menu, store, toast } from './ui.js';
+import { accountsView, contactsView, filesView, foldersView, searchView } from './views.js';
+import { contactDialog, eventDialog } from './wizard.js';
+
+const VIEWS = [
+  ['accounts', 'Hesaplar', 'mail', accountsView], ['folders', 'Klasörler', 'folder', foldersView], ['contacts', 'Kişiler', 'users', contactsView],
+  ['files', 'Dosyalar', 'file', filesView], ['calendar', 'Takvim', 'calendar', calendarView], ['search', 'Arama', 'search', searchView],
+];
+const app = $('#app');
+let user = null, view = null, viewName = '', accountsCache = null, changeTimer = 0, changeFull = false, pollTimer = 0;
+const running = new Set();
+
+const ctx = {
+  pane: name => { app.dataset.pane = name; },
+  go,
+  /** Veri değişti: ağaçtaki sayıları yenile; full ise açık listeyi de yeniden yükle. */
+  changed(full = false) {
+    changeFull = changeFull || full;
+    clearTimeout(changeTimer);
+    changeTimer = setTimeout(() => { const f = changeFull; changeFull = false; accountsCache = null; view?.refreshTree(f).catch(fail); schedulePoll(1500); }, 250);
+  },
+  compose: opts => compose(ctx, opts).catch(fail),
+  eventDialog: ev => eventDialog(ctx, ev),
+  contactDialog: c => contactDialog(ctx, c),
+  openMessage: id => openMessage(id, ctx),
+  setAccounts: list => { accountsCache = list; },
+  async accounts() { return accountsCache || (accountsCache = (await get('/accounts')).accounts); },
+  async syncAll() {
+    for (const a of await ctx.accounts()) if (a.setup_done) post(`/accounts/${a.id}/sync`).catch(() => {});
+    schedulePoll(800);
+  },
+};
+
+async function go(name, args) {
+  const def = VIEWS.find(v => v[0] === name) || VIEWS[0];
+  viewName = def[0];
+  store.set('view', viewName);
+  document.querySelectorAll('#rail button').forEach(b => b.classList.toggle('on', b.dataset.view === viewName));
+  ctx.pane('list');
+  view = def[3](ctx);
+  try { await view.mount(args); } catch (e) { fail(e); }
+}
+
+// ---- eşitleme işlerinin takibi
+function schedulePoll(ms) { clearTimeout(pollTimer); pollTimer = setTimeout(poll, ms); }
+async function poll() {
+  let jobs;
+  try { jobs = (await get('/jobs')).jobs; } catch { schedulePoll(30000); return; }
+  let active = false, finished = 0;
+  for (const [id, j] of Object.entries(jobs)) {
+    if (j.state === 'running') { active = true; running.add(id); }
+    else if (running.delete(id)) { finished++; if (j.state === 'done' && j.added) toast(`${j.added} yeni ileti indirildi`, 'ok'); }
+  }
+  if (active || finished) { accountsCache = null; view?.refreshTree(finished > 0 && viewName !== 'search').catch(() => {}); }
+  schedulePoll(active ? 2500 : 30000);
+}
+
+// ---- takvim uyarıları
+async function reminders() {
+  try {
+    for (const e of (await get('/events/due')).events) {
+      const when = new Date(e.start * 1000).toLocaleString('tr-TR', { dateStyle: 'medium', timeStyle: 'short' });
+      toast(`Hatırlatma: ${e.title} (${when})`, '', { label: 'Aç', fn: () => (e.message_id ? ctx.openMessage(e.message_id) : go('calendar', { date: e.start })) });
+      if ('Notification' in window && Notification.permission === 'granted') new Notification('Mail Masters', { body: `${e.title} — ${when}`, icon: '/static/img/icon.svg' });
+      await patch('/events/' + e.id, { reminded: true });
+    }
+  } catch { /* bir sonraki turda yeniden denenir */ }
+}
+
+function setTheme(t) { document.documentElement.dataset.theme = t; store.set('theme', t); }
+
+function startApp() {
+  $('#login').hidden = true; $('#boot').hidden = true; app.hidden = false;
+  $('#rail').replaceChildren(...VIEWS.map(([name, label, ic]) => h('button', { type: 'button', dataset: { view: name }, title: label, onclick: () => go(name) }, icon(ic), label)));
+  go(store.get('view', 'accounts'));
+  poll();
+  reminders();
+  setInterval(reminders, 60000);
+}
+
+async function boot() {
+  setTheme(store.get('theme', 'dark'));
+  $('#btn-tree').append(icon('menu')); $('#btn-theme').append(icon('sun')); $('#btn-user').append(icon('user')); $('#btn-compose').prepend(icon('pen'));
+  let meta;
+  try { meta = await get('/meta'); } catch { $('#boot').textContent = 'Sunucuya ulaşılamadı. Sayfayı yenileyin.'; return; }
+  const login = initLogin(meta, async () => { user = (await get('/me')).user; startApp(); });
+  setExpiredHandler(() => location.reload());
+
+  $('#btn-tree').addEventListener('click', () => ctx.pane(app.dataset.pane === 'tree' ? 'list' : 'tree'));
+  $('#btn-theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
+  $('#btn-compose').addEventListener('click', () => ctx.compose({}));
+  $('#searchbar').addEventListener('submit', e => { e.preventDefault(); go('search', { q: e.target.q.value }); e.target.q.value = ''; });
+  $('#btn-user').addEventListener('click', e => menu(e.currentTarget, [
+    { label: user?.email || '', icon: 'user', fn: () => window.open(meta.mt_url + '/hesap', '_blank', 'noopener') },
+    'sep',
+    { label: 'Çıkış yap', icon: 'logout', fn: async () => { try { await del('/session'); } finally { location.reload(); } } },
+  ]));
+
+  try { user = (await get('/me')).user; } catch { $('#boot').hidden = true; login.show(); return; }
+  startApp();
+}
+
+boot();

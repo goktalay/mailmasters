@@ -1,0 +1,791 @@
+"""Oturum açmış kullanıcının API uçları: hesaplar, iletiler, klasörler, kişiler, dosyalar, takvim, arama, gönderim."""
+import base64
+import hashlib
+import html
+import json
+import re
+from email.utils import getaddresses
+from urllib.parse import quote as urlquote
+
+from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
+from fastapi.responses import Response
+
+from . import config, providers, security, smtpc, store, sync
+from . import db as dbm
+from .errors import Err
+from .imapc import Imap, ImapError
+
+router = APIRouter(prefix='/api')
+
+MAIL_ERRORS = {
+    'auth_failed': 'Kullanıcı adı ya da parola kabul edilmedi',
+    'connect_failed': 'Sunucuya bağlanılamadı',
+    'dns_failed': 'Sunucu adresi bulunamadı',
+    'bad_host': 'Sunucu adresi geçersiz',
+    'bad_port': 'Bu port posta için kullanılamaz',
+    'private_host': 'Bu sunucu adresine bağlanılamaz',
+    'imap_failed': 'Posta sunucusu isteği reddetti',
+    'send_failed': 'İleti gönderilemedi',
+    'recipients_refused': 'Alıcı adresleri sunucu tarafından reddedildi',
+}
+SKIP_ROLES = {'all', 'junk', 'trash', 'drafts', 'flagged', 'important'}
+KINDS = {'mail', 'file', 'contact'}
+INLINE_IMAGES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
+_CID = re.compile(r'cid:([^"\'\s>)]+)', re.I)
+_REMOTE = re.compile(r'<img\b[^>]*\bsrc\s*=\s*["\']?\s*https?:', re.I)
+_URL = re.compile(r'(https?://[^\s<>"]+)')
+
+
+class Ctx:
+    def __init__(self, user, con):
+        self.user, self.con, self.uid = user, con, user['id']
+
+
+def ctx(request: Request):
+    token = request.cookies.get(config.COOKIE)
+    if not token:
+        raise Err(401, 'session_expired', 'Oturum açmanız gerekiyor')
+    cen = dbm.central()
+    try:
+        now = dbm.now()
+        user = cen.execute('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>?',
+                           (hashlib.sha256(token.encode()).hexdigest(), now)).fetchone()
+        if not user:
+            raise Err(401, 'session_expired', 'Oturum açmanız gerekiyor')
+        if now - user['last_seen'] > 3600:
+            cen.execute('UPDATE users SET last_seen=? WHERE id=?', (now, user['id']))
+            cen.execute('UPDATE sessions SET expires=? WHERE token_hash=?',
+                        (now + config.SESSION_DAYS * 86400, hashlib.sha256(token.encode()).hexdigest()))
+            cen.commit()
+    finally:
+        cen.close()
+    con = dbm.user_db(user['id'])
+    try:
+        yield Ctx(user, con)
+    finally:
+        con.close()
+
+
+def _int(v, default=None):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _ids(body):
+    ids = body.get('ids')
+    if not isinstance(ids, list) or not ids or len(ids) > 500:
+        raise Err(422, 'invalid', 'İleti seçilmedi')
+    return [int(i) for i in ids]
+
+
+def _marks(ids):
+    return ','.join('?' * len(ids))
+
+
+def _mail_err(e, prefix=''):
+    return Err(422, prefix + e.code, ('Giden sunucu: ' if prefix else '') + MAIL_ERRORS.get(e.code, 'Posta sunucusu hatası'))
+
+
+@router.get('/me')
+def me(c: Ctx = Depends(ctx)):
+    n = c.con.execute('SELECT COUNT(*) FROM accounts').fetchone()[0]
+    return {'user': {'email': c.user['email'], 'name': c.user['name']}, 'accounts': n}
+
+
+# ---- hesaplar ---------------------------------------------------------------------------------
+
+def _account(c, account_id):
+    acc = c.con.execute('SELECT * FROM accounts WHERE id=?', (account_id,)).fetchone()
+    if not acc:
+        raise Err(404, 'not_found', 'Hesap bulunamadı')
+    return acc
+
+
+def _account_public(c, a):
+    return {'id': a['id'], 'email': a['email'], 'name': a['name'], 'provider': a['provider'], 'color': a['color'], 'signature': a['signature'],
+            'imap_host': a['imap_host'], 'imap_port': a['imap_port'], 'imap_sec': a['imap_sec'],
+            'smtp_host': a['smtp_host'], 'smtp_port': a['smtp_port'], 'smtp_sec': a['smtp_sec'], 'username': a['username'],
+            'setup_done': a['setup_done'], 'import_since': a['import_since'], 'last_sync': a['last_sync'], 'last_error': a['last_error'],
+            'job': sync.job_state(c.uid, a['id'])}
+
+
+def _folders_public(c, account_id):
+    return [dict(r) for r in c.con.execute(
+        'SELECT id, path, name, delim, role, selected, total FROM rfolders WHERE account_id=? ORDER BY (role=?) DESC, path', (account_id, 'inbox'))]
+
+
+@router.get('/providers')
+def provider_guess(email: str, c: Ctx = Depends(ctx)):
+    if '@' not in email:
+        raise Err(422, 'invalid', 'E-posta adresi geçersiz')
+    return providers.guess(email)
+
+
+@router.get('/accounts')
+def accounts(c: Ctx = Depends(ctx)):
+    return {'accounts': [_account_public(c, a) for a in c.con.execute('SELECT * FROM accounts ORDER BY id')]}
+
+
+@router.post('/accounts')
+def account_add(body: dict = Body(...), c: Ctx = Depends(ctx)):
+    email = str(body.get('email') or '').strip().lower()
+    password = str(body.get('password') or '')
+    if '@' not in email or not password:
+        raise Err(422, 'invalid', 'E-posta adresi ve parola gerekli')
+    if c.con.execute('SELECT 1 FROM accounts WHERE email=?', (email,)).fetchone():
+        raise Err(409, 'exists', 'Bu e-posta adresi zaten ekli')
+    g = providers.guess(email)
+    acc = {'email': email, 'name': str(body.get('name') or '').strip()[:100], 'provider': g['provider'],
+           'username': str(body.get('username') or email).strip()}
+    for k in ('imap_host', 'smtp_host'):
+        acc[k] = str(body.get(k) or g[k]).strip().lower()
+    for k in ('imap_port', 'smtp_port'):
+        acc[k] = _int(body.get(k), g[k])
+    for k in ('imap_sec', 'smtp_sec'):
+        acc[k] = body.get(k) if body.get(k) in ('ssl', 'starttls', 'none') else g[k]
+    try:
+        with Imap(acc, password) as imap:
+            folders = imap.folders()
+            for f in folders[:200]:
+                try:
+                    f['total'] = imap.status(f['path'])['messages']
+                except ImapError:
+                    f['total'] = 0
+    except ImapError as e:
+        raise _mail_err(e)
+    try:
+        smtpc.check(acc, password)
+    except smtpc.SmtpError as e:
+        raise _mail_err(e, 'smtp_')
+    cur = c.con.execute(
+        'INSERT INTO accounts(email,name,provider,imap_host,imap_port,imap_sec,smtp_host,smtp_port,smtp_sec,username,secret,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+        (acc['email'], acc['name'], acc['provider'], acc['imap_host'], acc['imap_port'], acc['imap_sec'], acc['smtp_host'], acc['smtp_port'],
+         acc['smtp_sec'], acc['username'], security.seal(password), dbm.now()))
+    aid = cur.lastrowid
+    for f in folders:
+        c.con.execute('INSERT OR IGNORE INTO rfolders(account_id,path,name,delim,role,selected,total) VALUES(?,?,?,?,?,?,?)',
+                      (aid, f['path'], f['name'], f['delim'], f['role'], int(f['role'] not in SKIP_ROLES), f.get('total', 0)))
+    c.con.commit()
+    return {'account': _account_public(c, _account(c, aid)), 'folders': _folders_public(c, aid)}
+
+
+@router.get('/accounts/{account_id}/folders')
+def account_folders(account_id: int, c: Ctx = Depends(ctx)):
+    _account(c, account_id)
+    return {'folders': _folders_public(c, account_id)}
+
+
+@router.post('/accounts/{account_id}/import')
+def account_import(account_id: int, body: dict = Body(...), c: Ctx = Depends(ctx)):
+    """İçe aktarma sihirbazının son adımı: seçilen klasörleri ve tarih sınırını kaydeder, indirmeyi başlatır."""
+    _account(c, account_id)
+    ids = {int(i) for i in body.get('folder_ids') or []}
+    since = _int(body.get('since'))
+    for f in c.con.execute('SELECT id FROM rfolders WHERE account_id=?', (account_id,)).fetchall():
+        c.con.execute('UPDATE rfolders SET selected=? WHERE id=?', (int(f['id'] in ids), f['id']))
+    c.con.execute('UPDATE accounts SET import_since=?, setup_done=1 WHERE id=?', (since, account_id))
+    c.con.commit()
+    sync.start(c.uid, account_id)
+    return {'ok': True}
+
+
+@router.post('/accounts/{account_id}/sync')
+def account_sync(account_id: int, c: Ctx = Depends(ctx)):
+    _account(c, account_id)
+    sync.start(c.uid, account_id)
+    return {'ok': True}
+
+
+@router.patch('/accounts/{account_id}')
+def account_edit(account_id: int, body: dict = Body(...), c: Ctx = Depends(ctx)):
+    acc = _account(c, account_id)
+    if 'password' in body and body['password']:
+        try:
+            Imap(acc, str(body['password'])).close()
+        except ImapError as e:
+            raise _mail_err(e)
+        c.con.execute("UPDATE accounts SET secret=?, last_error='' WHERE id=?", (security.seal(str(body['password'])), account_id))
+    for k, limit in (('name', 100), ('signature', 20_000), ('color', 20)):
+        if k in body:
+            c.con.execute(f'UPDATE accounts SET {k}=? WHERE id=?', (str(body[k] or '')[:limit], account_id))
+    c.con.commit()
+    return {'account': _account_public(c, _account(c, account_id))}
+
+
+@router.delete('/accounts/{account_id}')
+def account_delete(account_id: int, c: Ctx = Depends(ctx)):
+    _account(c, account_id)
+    store.delete_account(c.con, account_id)
+    c.con.commit()
+    return {'ok': True}
+
+
+@router.get('/jobs')
+def jobs(c: Ctx = Depends(ctx)):
+    return {'jobs': {str(r['id']): sync.job_state(c.uid, r['id']) for r in c.con.execute('SELECT id FROM accounts')}}
+
+
+# ---- ağaçlar -----------------------------------------------------------------------------------
+
+@router.get('/tree/accounts')
+def tree_accounts(c: Ctx = Depends(ctx)):
+    counts = {r['rfolder_id']: (r['n'], r['unread']) for r in c.con.execute(
+        'SELECT l.rfolder_id, COUNT(*) n, SUM(m.seen=0) unread FROM msg_loc l JOIN messages m ON m.id=l.message_id '
+        'WHERE m.deleted=0 AND m.draft=0 GROUP BY l.rfolder_id')}
+    per_acc = {r['account_id']: r for r in c.con.execute(
+        'SELECT account_id, SUM(seen=0 AND deleted=0 AND draft=0) unread, SUM(draft=1 AND deleted=0) drafts, SUM(deleted=1) trash, '
+        'SUM(deleted=0 AND draft=0) total FROM messages GROUP BY account_id')}
+    out = []
+    for a in c.con.execute('SELECT * FROM accounts ORDER BY id'):
+        pub = _account_public(c, a)
+        stat = per_acc.get(a['id'])
+        pub.update(unread=(stat['unread'] or 0) if stat else 0, drafts=(stat['drafts'] or 0) if stat else 0,
+                   trash=(stat['trash'] or 0) if stat else 0, total=(stat['total'] or 0) if stat else 0)
+        pub['folders'] = [{**f, 'count': counts.get(f['id'], (0, 0))[0], 'unread': counts.get(f['id'], (0, 0))[1] or 0}
+                          for f in _folders_public(c, a['id']) if f['selected']]
+        out.append(pub)
+    return {'accounts': out}
+
+
+@router.get('/tree/folders')
+def tree_folders(kind: str, c: Ctx = Depends(ctx)):
+    if kind not in KINDS:
+        raise Err(422, 'invalid', 'Geçersiz tür')
+    if kind == 'mail':
+        counts = {r[0]: (r[1], r[2] or 0) for r in c.con.execute(
+            'SELECT folder_id, COUNT(*), SUM(seen=0) FROM messages WHERE deleted=0 AND draft=0 GROUP BY folder_id')}
+    elif kind == 'file':
+        counts = {r[0]: (r[1], 0) for r in c.con.execute(
+            'SELECT a.folder_id, COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.inline=0 AND m.deleted=0 GROUP BY a.folder_id')}
+    else:
+        counts = {r[0]: (r[1], 0) for r in c.con.execute('SELECT folder_id, COUNT(*) FROM contacts GROUP BY folder_id')}
+    folders = [{'id': f['id'], 'parent_id': f['parent_id'], 'name': f['name'], 'count': counts.get(f['id'], (0, 0))[0],
+                'unread': counts.get(f['id'], (0, 0))[1]}
+               for f in c.con.execute('SELECT * FROM folders WHERE kind=? ORDER BY name COLLATE NOCASE', (kind,))]
+    none = counts.get(None, (0, 0))
+    return {'folders': folders, 'none': {'count': none[0], 'unread': none[1]},
+            'all': {'count': sum(v[0] for v in counts.values()), 'unread': sum(v[1] for v in counts.values())}}
+
+
+def _folder(c, folder_id, kind):
+    f = c.con.execute('SELECT * FROM folders WHERE id=?', (folder_id,)).fetchone()
+    if not f or f['kind'] != kind:
+        raise Err(404, 'not_found', 'Klasör bulunamadı')
+    return f
+
+
+@router.post('/folders')
+def folder_add(body: dict = Body(...), c: Ctx = Depends(ctx)):
+    kind, name = body.get('kind'), str(body.get('name') or '').strip()[:120]
+    if kind not in KINDS or not name:
+        raise Err(422, 'invalid', 'Klasör adı gerekli')
+    parent = _int(body.get('parent_id'))
+    if parent is not None:
+        _folder(c, parent, kind)
+    cur = c.con.execute('INSERT INTO folders(kind,parent_id,name,created) VALUES(?,?,?,?)', (kind, parent, name, dbm.now()))
+    c.con.commit()
+    return {'id': cur.lastrowid}
+
+
+@router.patch('/folders/{folder_id}')
+def folder_edit(folder_id: int, body: dict = Body(...), c: Ctx = Depends(ctx)):
+    f = c.con.execute('SELECT * FROM folders WHERE id=?', (folder_id,)).fetchone()
+    if not f:
+        raise Err(404, 'not_found', 'Klasör bulunamadı')
+    if 'name' in body:
+        name = str(body['name'] or '').strip()[:120]
+        if not name:
+            raise Err(422, 'invalid', 'Klasör adı gerekli')
+        c.con.execute('UPDATE folders SET name=? WHERE id=?', (name, folder_id))
+    if 'parent_id' in body:
+        parent = _int(body['parent_id'])
+        p = parent
+        while p is not None:
+            if p == folder_id:
+                raise Err(422, 'cycle', 'Klasör kendi alt klasörüne taşınamaz')
+            p = _folder(c, p, f['kind'])['parent_id']
+        c.con.execute('UPDATE folders SET parent_id=? WHERE id=?', (parent, folder_id))
+    c.con.commit()
+    return {'ok': True}
+
+
+@router.delete('/folders/{folder_id}')
+def folder_delete(folder_id: int, c: Ctx = Depends(ctx)):
+    c.con.execute('DELETE FROM folders WHERE id=?', (folder_id,))
+    c.con.commit()
+    return {'ok': True}
+
+
+# ---- iletiler ----------------------------------------------------------------------------------
+
+LIST_COLS = ('m.id, m.account_id, m.subject, m.from_name, m.from_addr, m.to_addrs, m.date, m.seen, m.flagged, m.has_att, m.snippet, '
+             'm.folder_id, m.draft, m.outgoing, m.deleted')
+
+
+def _row(r):
+    d = dict(r)
+    d['to'] = json.loads(d.pop('to_addrs') or '[]')[:3]
+    return d
+
+
+def _where(c, p):
+    w, a = [], []
+    box = p.get('box')
+    if box == 'trash':
+        w.append('m.deleted=1')
+    elif box == 'drafts':
+        w.append('m.draft=1 AND m.deleted=0')
+    else:
+        w.append('m.deleted=0 AND m.draft=0')
+        if box == 'sent':
+            w.append('m.outgoing=1')
+        elif box == 'flagged':
+            w.append('m.flagged=1')
+    if _int(p.get('account')) is not None:
+        w.append('m.account_id=?')
+        a.append(int(p['account']))
+    if _int(p.get('rfolder')) is not None:
+        w.append('m.id IN (SELECT message_id FROM msg_loc WHERE rfolder_id=?)')
+        a.append(int(p['rfolder']))
+    if p.get('folder') == 'none':
+        w.append('m.folder_id IS NULL')
+    elif _int(p.get('folder')) is not None:
+        w.append('m.folder_id=?')
+        a.append(int(p['folder']))
+    if _int(p.get('contact')) is not None:
+        w.append('m.id IN (SELECT message_id FROM msg_addr WHERE addr IN (SELECT email FROM contact_emails WHERE contact_id=?))')
+        a.append(int(p['contact']))
+    if p.get('addr'):
+        w.append('m.id IN (SELECT message_id FROM msg_addr WHERE addr=?)')
+        a.append(str(p['addr']).lower())
+    if p.get('q'):
+        fq = store.fts_query(p['q'])
+        if not fq:
+            w.append('0')
+        else:
+            w.append('m.id IN (SELECT rowid FROM msg_fts WHERE msg_fts MATCH ?)')
+            a.append(fq)
+    if p.get('unread') == '1':
+        w.append('m.seen=0')
+    if p.get('flagged') == '1':
+        w.append('m.flagged=1')
+    if p.get('att') == '1':
+        w.append('m.has_att=1')
+    if _int(p.get('date_from')) is not None:
+        w.append('m.date>=?')
+        a.append(int(p['date_from']))
+    if _int(p.get('date_to')) is not None:
+        w.append('m.date<?')
+        a.append(int(p['date_to']))
+    return ' AND '.join(w), a
+
+
+@router.get('/messages')
+def messages(request: Request, c: Ctx = Depends(ctx)):
+    p = request.query_params
+    where, args = _where(c, p)
+    limit = max(1, min(_int(p.get('limit'), 50), 200))
+    offset = max(0, _int(p.get('offset'), 0))
+    total = c.con.execute(f'SELECT COUNT(*), SUM(m.seen=0) FROM messages m WHERE {where}', args).fetchone()
+    rows = c.con.execute(f'SELECT {LIST_COLS} FROM messages m WHERE {where} ORDER BY m.date DESC, m.id DESC LIMIT ? OFFSET ?',
+                         args + [limit, offset]).fetchall()
+    return {'messages': [_row(r) for r in rows], 'total': total[0], 'unread': total[1] or 0}
+
+
+def _message(c, message_id):
+    m = c.con.execute('SELECT * FROM messages WHERE id=?', (message_id,)).fetchone()
+    if not m:
+        raise Err(404, 'not_found', 'İleti bulunamadı')
+    return m
+
+
+@router.get('/messages/{message_id}')
+def message(message_id: int, c: Ctx = Depends(ctx)):
+    m = _message(c, message_id)
+    atts = [dict(r) for r in c.con.execute(
+        'SELECT id, filename, mime, size, folder_id FROM attachments WHERE message_id=? AND inline=0 ORDER BY id', (message_id,))]
+    contact = c.con.execute('SELECT c.id, c.name FROM contact_emails e JOIN contacts c ON c.id=e.contact_id WHERE e.email=?', (m['from_addr'],)).fetchone()
+    events = [dict(r) for r in c.con.execute('SELECT id, title, start FROM events WHERE message_id=? ORDER BY start', (message_id,))]
+    return {'id': m['id'], 'account_id': m['account_id'], 'subject': m['subject'], 'from_name': m['from_name'], 'from_addr': m['from_addr'],
+            'to': json.loads(m['to_addrs']), 'cc': json.loads(m['cc_addrs']), 'bcc': json.loads(m['bcc_addrs']), 'date': m['date'],
+            'seen': m['seen'], 'flagged': m['flagged'], 'draft': m['draft'], 'outgoing': m['outgoing'], 'deleted': m['deleted'],
+            'folder_id': m['folder_id'], 'body_text': m['body_text'], 'has_html': bool(m['body_html']),
+            'body_html': m['body_html'] if m['draft'] else '',
+            'remote_images': bool(_REMOTE.search(m['body_html'] or '')), 'message_id': m['message_id'], 'refs': m['refs'],
+            'attachments': atts, 'contact': dict(contact) if contact else None, 'events': events}
+
+
+BODY_STYLE = ('<style>html{color-scheme:light}body{font:14px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:14px;color:#1a2233;'
+              'background:#fff;overflow-wrap:anywhere}img{max-width:100%;height:auto}pre{white-space:pre-wrap;font:inherit;margin:0}'
+              'blockquote{margin:8px 0 8px 4px;padding-left:10px;border-left:3px solid #c9d3e3;color:#51607a}table{max-width:100%}a{color:#0b6bcb}</style>')
+
+
+@router.get('/messages/{message_id}/body')
+def message_body(message_id: int, images: int = 0, c: Ctx = Depends(ctx)):
+    """İleti gövdesi, yalıtılmış bir çerçevede gösterilmek üzere. Betikler çalışmaz; uzak görseller ancak kullanıcı isterse yüklenir."""
+    m = _message(c, message_id)
+    if m['body_html']:
+        cids = {r['cid']: r for r in c.con.execute(
+            "SELECT a.cid, a.mime, b.data FROM attachments a JOIN blobs b ON b.sha=a.sha WHERE a.message_id=? AND a.cid!='' AND a.size<=2000000", (message_id,))}
+
+        def inline(mt):
+            r = cids.get(mt.group(1))
+            if not r or r['mime'] not in INLINE_IMAGES:
+                return mt.group(0)
+            return f"data:{r['mime']};base64,{base64.b64encode(r['data']).decode()}"
+        body = _CID.sub(inline, m['body_html'])
+    else:
+        body = '<pre>' + _URL.sub(r'<a href="\1">\1</a>', html.escape(m['body_text'] or '', quote=False)) + '</pre>'
+    doc = f'<!doctype html><html><head><meta charset="utf-8"><base target="_blank">{BODY_STYLE}</head><body>{body}</body></html>'
+    img = "img-src data: https: http:" if images else "img-src data:"
+    return Response(doc, media_type='text/html; charset=utf-8', headers={
+        'Content-Security-Policy': f"default-src 'none'; style-src 'unsafe-inline'; {img}; font-src data:; sandbox allow-popups allow-popups-to-escape-sandbox",
+        'Referrer-Policy': 'no-referrer'})
+
+
+@router.patch('/messages')
+def messages_edit(body: dict = Body(...), c: Ctx = Depends(ctx)):
+    ids = _ids(body)
+    marks = _marks(ids)
+    for key, flag in (('seen', '\\Seen'), ('flagged', '\\Flagged')):
+        if key in body:
+            on = int(bool(body[key]))
+            changed = [r['id'] for r in c.con.execute(f'SELECT id FROM messages WHERE id IN ({marks}) AND {key}!=?', ids + [on])]
+            c.con.execute(f'UPDATE messages SET {key}=? WHERE id IN ({marks})', [on] + ids)
+            sync.push_flag(c.uid, changed, flag, on)
+    if 'folder_id' in body:
+        folder = _int(body['folder_id'])
+        if folder is not None:
+            _folder(c, folder, 'mail')
+        c.con.execute(f'UPDATE messages SET folder_id=? WHERE id IN ({marks})', [folder] + ids)
+    if 'deleted' in body:
+        c.con.execute(f'UPDATE messages SET deleted=? WHERE id IN ({marks})', [int(bool(body['deleted']))] + ids)
+    c.con.commit()
+    return {'ok': True}
+
+
+@router.post('/messages/purge')
+def messages_purge(body: dict = Body(...), c: Ctx = Depends(ctx)):
+    """Çöp kutusundaki ya da taslak iletileri kalıcı olarak siler (yalnız Mail Masters'tan; posta sunucusundaki kopya durur)."""
+    if body.get('all'):
+        ids = [r['id'] for r in c.con.execute('SELECT id FROM messages WHERE deleted=1')]
+    else:
+        ids = _ids(body)
+        ids = [r['id'] for r in c.con.execute(f'SELECT id FROM messages WHERE id IN ({_marks(ids)}) AND (deleted=1 OR draft=1)', ids)]
+    for i in range(0, len(ids), 400):
+        store.delete_messages(c.con, ids[i:i + 400])
+    c.con.commit()
+    return {'deleted': len(ids)}
+
+
+# ---- dosyalar (ekler) -----------------------------------------------------------------------------
+
+@router.get('/attachments')
+def attachments(request: Request, c: Ctx = Depends(ctx)):
+    p = request.query_params
+    w, a = ['a.inline=0', 'm.deleted=0'], []
+    if p.get('folder') == 'none':
+        w.append('a.folder_id IS NULL')
+    elif _int(p.get('folder')) is not None:
+        w.append('a.folder_id=?')
+        a.append(int(p['folder']))
+    if _int(p.get('account')) is not None:
+        w.append('m.account_id=?')
+        a.append(int(p['account']))
+    if p.get('q'):
+        w.append('a.filename LIKE ?')
+        a.append('%' + p['q'].replace('%', '') + '%')
+    if p.get('type'):
+        w.append('a.mime LIKE ?')
+        a.append(p['type'].replace('%', '') + '%')
+    limit = max(1, min(_int(p.get('limit'), 100), 300))
+    offset = max(0, _int(p.get('offset'), 0))
+    where = ' AND '.join(w)
+    total = c.con.execute(f'SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE {where}', a).fetchone()[0]
+    rows = c.con.execute(
+        f'SELECT a.id, a.filename, a.mime, a.size, a.folder_id, a.message_id, m.subject, m.from_name, m.from_addr, m.date '
+        f'FROM attachments a JOIN messages m ON m.id=a.message_id WHERE {where} ORDER BY m.date DESC, a.id DESC LIMIT ? OFFSET ?', a + [limit, offset])
+    return {'files': [dict(r) for r in rows], 'total': total}
+
+
+@router.get('/attachments/{att_id}/download')
+def attachment_download(att_id: int, inline: int = 0, c: Ctx = Depends(ctx)):
+    r = c.con.execute('SELECT a.filename, a.mime, b.data FROM attachments a JOIN blobs b ON b.sha=a.sha WHERE a.id=?', (att_id,)).fetchone()
+    if not r:
+        raise Err(404, 'not_found', 'Dosya bulunamadı')
+    show = inline and r['mime'] in INLINE_IMAGES
+    return Response(bytes(r['data']), media_type=r['mime'] if show else 'application/octet-stream', headers={
+        'Content-Disposition': f"{'inline' if show else 'attachment'}; filename*=UTF-8''{urlquote(r['filename'] or 'dosya')}",
+        'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'private, max-age=3600'})
+
+
+@router.patch('/attachments')
+def attachments_edit(body: dict = Body(...), c: Ctx = Depends(ctx)):
+    ids = _ids(body)
+    folder = _int(body.get('folder_id'))
+    if folder is not None:
+        _folder(c, folder, 'file')
+    c.con.execute(f'UPDATE attachments SET folder_id=? WHERE id IN ({_marks(ids)})', [folder] + ids)
+    c.con.commit()
+    return {'ok': True}
+
+
+# ---- kişiler -------------------------------------------------------------------------------------
+
+@router.get('/contacts')
+def contacts(c: Ctx = Depends(ctx)):
+    emails = {}
+    for r in c.con.execute('SELECT e.contact_id, e.email, (SELECT COUNT(DISTINCT message_id) FROM msg_addr WHERE addr=e.email) n FROM contact_emails e ORDER BY e.email'):
+        emails.setdefault(r['contact_id'], []).append({'email': r['email'], 'count': r['n']})
+    out = []
+    for r in c.con.execute('SELECT * FROM contacts ORDER BY name COLLATE NOCASE'):
+        es = emails.get(r['id'], [])
+        out.append({'id': r['id'], 'name': r['name'], 'note': r['note'], 'folder_id': r['folder_id'], 'emails': es,
+                    'count': sum(e['count'] for e in es)})
+    return {'contacts': out}
+
+
+@router.get('/addresses')
+def addresses(q: str = '', c: Ctx = Depends(ctx)):
+    """Rehbere henüz eklenmemiş, iletilerde geçen adresler (en çok yazışılandan aza)."""
+    w, a = '', []
+    if q.strip():
+        w, a = 'AND x.addr LIKE ?', ['%' + q.strip().lower().replace('%', '') + '%']
+    rows = c.con.execute(
+        "SELECT x.addr, COUNT(DISTINCT x.message_id) n, (SELECT from_name FROM messages WHERE from_addr=x.addr AND from_name!='' LIMIT 1) name "
+        'FROM msg_addr x WHERE x.addr NOT IN (SELECT email FROM contact_emails) AND x.addr NOT IN (SELECT email FROM accounts) '
+        f'{w} GROUP BY x.addr ORDER BY n DESC, x.addr LIMIT 300', a)
+    return {'addresses': [{'email': r['addr'], 'count': r['n'], 'name': r['name'] or ''} for r in rows]}
+
+
+def _contact(c, contact_id):
+    r = c.con.execute('SELECT * FROM contacts WHERE id=?', (contact_id,)).fetchone()
+    if not r:
+        raise Err(404, 'not_found', 'Kişi bulunamadı')
+    return r
+
+
+def _set_emails(c, contact_id, emails):
+    clean = []
+    for e in emails:
+        e = str(e).strip().lower()
+        if '@' in e and e not in clean:
+            clean.append(e)
+    c.con.execute('DELETE FROM contact_emails WHERE contact_id=?', (contact_id,))
+    for e in clean:
+        c.con.execute('INSERT INTO contact_emails(email,contact_id) VALUES(?,?) ON CONFLICT(email) DO UPDATE SET contact_id=excluded.contact_id', (e, contact_id))
+
+
+@router.post('/contacts')
+def contact_add(body: dict = Body(...), c: Ctx = Depends(ctx)):
+    name = str(body.get('name') or '').strip()[:120]
+    if not name:
+        raise Err(422, 'invalid', 'Kişi adı gerekli')
+    folder = _int(body.get('folder_id'))
+    if folder is not None:
+        _folder(c, folder, 'contact')
+    cur = c.con.execute('INSERT INTO contacts(name,note,folder_id,created) VALUES(?,?,?,?)', (name, str(body.get('note') or '')[:2000], folder, dbm.now()))
+    _set_emails(c, cur.lastrowid, body.get('emails') or [])
+    c.con.commit()
+    return {'id': cur.lastrowid}
+
+
+@router.patch('/contacts/{contact_id}')
+def contact_edit(contact_id: int, body: dict = Body(...), c: Ctx = Depends(ctx)):
+    _contact(c, contact_id)
+    if 'name' in body:
+        name = str(body['name'] or '').strip()[:120]
+        if not name:
+            raise Err(422, 'invalid', 'Kişi adı gerekli')
+        c.con.execute('UPDATE contacts SET name=? WHERE id=?', (name, contact_id))
+    if 'note' in body:
+        c.con.execute('UPDATE contacts SET note=? WHERE id=?', (str(body['note'] or '')[:2000], contact_id))
+    if 'folder_id' in body:
+        folder = _int(body['folder_id'])
+        if folder is not None:
+            _folder(c, folder, 'contact')
+        c.con.execute('UPDATE contacts SET folder_id=? WHERE id=?', (folder, contact_id))
+    if 'emails' in body:
+        _set_emails(c, contact_id, body['emails'] or [])
+    if body.get('add_email'):
+        e = str(body['add_email']).strip().lower()
+        if '@' in e:
+            c.con.execute('INSERT INTO contact_emails(email,contact_id) VALUES(?,?) ON CONFLICT(email) DO UPDATE SET contact_id=excluded.contact_id', (e, contact_id))
+    c.con.commit()
+    return {'ok': True}
+
+
+@router.delete('/contacts/{contact_id}')
+def contact_delete(contact_id: int, c: Ctx = Depends(ctx)):
+    c.con.execute('DELETE FROM contacts WHERE id=?', (contact_id,))
+    c.con.commit()
+    return {'ok': True}
+
+
+# ---- takvim --------------------------------------------------------------------------------------
+
+def _event_fields(body, partial=False):
+    out = {}
+    if 'title' in body or not partial:
+        out['title'] = str(body.get('title') or '').strip()[:200]
+        if not out['title']:
+            raise Err(422, 'invalid', 'Başlık gerekli')
+    if 'start' in body or not partial:
+        out['start'] = _int(body.get('start'))
+        if out['start'] is None:
+            raise Err(422, 'invalid', 'Başlangıç zamanı gerekli')
+    if 'end' in body or not partial:
+        out['end'] = _int(body.get('end'), out.get('start'))
+    if 'all_day' in body:
+        out['all_day'] = int(bool(body['all_day']))
+    if 'note' in body:
+        out['note'] = str(body['note'] or '')[:5000]
+    if 'remind_at' in body:
+        out['remind_at'] = _int(body['remind_at'])
+        out['reminded'] = 0
+    if 'reminded' in body:
+        out['reminded'] = int(bool(body['reminded']))
+    if 'start' in out and 'end' in out and out['end'] is not None and out['end'] < out['start']:
+        out['end'] = out['start']
+    return out
+
+
+@router.get('/events')
+def events(start: int = 0, end: int = 2 ** 40, q: str = '', c: Ctx = Depends(ctx)):
+    w, a = 'e.start<? AND e.end>=?', [end, start]
+    if q.strip():
+        w += ' AND e.title LIKE ?'
+        a.append('%' + q.strip().replace('%', '') + '%')
+    rows = c.con.execute(f'SELECT e.*, m.subject msg_subject FROM events e LEFT JOIN messages m ON m.id=e.message_id WHERE {w} ORDER BY e.start LIMIT 2000', a)
+    return {'events': [dict(r) for r in rows]}
+
+
+@router.get('/events/due')
+def events_due(c: Ctx = Depends(ctx)):
+    rows = c.con.execute('SELECT id, title, start, message_id FROM events WHERE reminded=0 AND remind_at IS NOT NULL AND remind_at<=? ORDER BY remind_at LIMIT 20',
+                         (dbm.now(),))
+    return {'events': [dict(r) for r in rows]}
+
+
+@router.post('/events')
+def event_add(body: dict = Body(...), c: Ctx = Depends(ctx)):
+    f = _event_fields(body)
+    mid = _int(body.get('message_id'))
+    if mid is not None:
+        _message(c, mid)
+    cur = c.con.execute('INSERT INTO events(message_id,title,note,start,end,all_day,remind_at,created) VALUES(?,?,?,?,?,?,?,?)',
+                        (mid, f['title'], f.get('note', ''), f['start'], f['end'], f.get('all_day', 0), f.get('remind_at'), dbm.now()))
+    c.con.commit()
+    return {'id': cur.lastrowid}
+
+
+@router.patch('/events/{event_id}')
+def event_edit(event_id: int, body: dict = Body(...), c: Ctx = Depends(ctx)):
+    f = _event_fields(body, partial=True)
+    for k, v in f.items():
+        c.con.execute(f'UPDATE events SET {k}=? WHERE id=?', (v, event_id))
+    c.con.commit()
+    return {'ok': True}
+
+
+@router.delete('/events/{event_id}')
+def event_delete(event_id: int, c: Ctx = Depends(ctx)):
+    c.con.execute('DELETE FROM events WHERE id=?', (event_id,))
+    c.con.commit()
+    return {'ok': True}
+
+
+# ---- arama ---------------------------------------------------------------------------------------
+
+@router.get('/search')
+def search(q: str, c: Ctx = Depends(ctx)):
+    q = q.strip()
+    if len(q) < 2:
+        return {'messages': [], 'total': 0, 'contacts': [], 'files': [], 'events': []}
+    like = '%' + q.replace('%', '') + '%'
+    fq = store.fts_query(q)
+    msgs, total = [], 0
+    if fq:
+        total = c.con.execute('SELECT COUNT(*) FROM messages m WHERE m.deleted=0 AND m.id IN (SELECT rowid FROM msg_fts WHERE msg_fts MATCH ?)', (fq,)).fetchone()[0]
+        msgs = [_row(r) for r in c.con.execute(
+            f'SELECT {LIST_COLS} FROM messages m WHERE m.deleted=0 AND m.id IN (SELECT rowid FROM msg_fts WHERE msg_fts MATCH ?) ORDER BY m.date DESC LIMIT 100', (fq,))]
+    people = [dict(r) for r in c.con.execute(
+        'SELECT DISTINCT c.id, c.name FROM contacts c LEFT JOIN contact_emails e ON e.contact_id=c.id WHERE c.name LIKE ? OR e.email LIKE ? OR c.note LIKE ? LIMIT 30',
+        (like, like, like))]
+    files = [dict(r) for r in c.con.execute(
+        'SELECT a.id, a.filename, a.mime, a.size, a.message_id, m.subject, m.date FROM attachments a JOIN messages m ON m.id=a.message_id '
+        'WHERE a.inline=0 AND m.deleted=0 AND a.filename LIKE ? ORDER BY m.date DESC LIMIT 50', (like,))]
+    evs = [dict(r) for r in c.con.execute('SELECT id, title, start, message_id FROM events WHERE title LIKE ? OR note LIKE ? ORDER BY start DESC LIMIT 30', (like, like))]
+    return {'messages': msgs, 'total': total, 'contacts': people, 'files': files, 'events': evs}
+
+
+# ---- yazma / gönderme ---------------------------------------------------------------------------
+
+def _recipients(values):
+    out = []
+    for n, a in getaddresses([str(v) for v in values or [] if str(v).strip()]):
+        a = a.strip().lower()
+        if re.fullmatch(r'[^@\s<>"]+@[^@\s<>"]+\.[^@\s<>"]+', a):
+            out.append((n.strip(), a))
+        elif a or n:
+            raise Err(422, 'bad_recipient', f'Alıcı adresi geçersiz: {a or n}')
+    return out
+
+
+def _compose(c, payload, files):
+    try:
+        p = json.loads(payload)
+    except ValueError:
+        raise Err(422, 'invalid', 'İstek geçersiz')
+    acc = _account(c, _int(p.get('account_id'), 0))
+    to, cc, bcc = _recipients(p.get('to')), _recipients(p.get('cc')), _recipients(p.get('bcc'))
+    atts, size = [], 0
+    for f in files or []:
+        data = f.file.read(config.MAX_SEND_BYTES + 1)
+        atts.append({'filename': (f.filename or 'dosya')[:200], 'mime': f.content_type or 'application/octet-stream', 'data': data})
+    keep = [int(i) for i in p.get('keep_att_ids') or []][:50]
+    if keep:
+        for r in c.con.execute(f'SELECT a.filename, a.mime, b.data FROM attachments a JOIN blobs b ON b.sha=a.sha WHERE a.id IN ({_marks(keep)}) AND a.inline=0', keep):
+            atts.append({'filename': r['filename'], 'mime': r['mime'], 'data': bytes(r['data'])})
+    size = sum(len(a['data']) for a in atts)
+    if size > config.MAX_SEND_BYTES:
+        raise Err(413, 'too_large', 'Ekler 25 MB sınırını aşıyor')
+    in_reply_to = refs = ''
+    if _int(p.get('reply_to_id')) is not None:
+        src = _message(c, int(p['reply_to_id']))
+        in_reply_to, refs = src['message_id'], src['refs']
+    msg, raw = smtpc.build(acc, to, cc, bcc, str(p.get('subject') or '')[:500], str(p.get('html') or '')[:config.MAX_BODY_CHARS], atts, in_reply_to, refs)
+    return p, acc, msg, raw, to, cc, bcc
+
+
+@router.post('/send')
+def send(payload: str = Form(...), files: list[UploadFile] = File(default=[]), c: Ctx = Depends(ctx)):
+    p, acc, msg, raw, to, cc, bcc = _compose(c, payload, files)
+    rcpt = [a for _, a in to + cc + bcc]
+    if not rcpt:
+        raise Err(422, 'no_recipient', 'En az bir alıcı gerekli')
+    try:
+        smtpc.send(acc, security.unseal(acc['secret']), msg, rcpt)
+    except smtpc.SmtpError as e:
+        raise _mail_err(e)
+    mid, _ = store.add_message(c.con, acc['id'], raw, seen=1, outgoing=1, bcc=[list(x) for x in bcc])
+    if _int(p.get('draft_id')) is not None:
+        store.delete_messages(c.con, [r['id'] for r in c.con.execute('SELECT id FROM messages WHERE id=? AND draft=1', (int(p['draft_id']),))])
+    c.con.commit()
+    if providers.PRESETS.get(acc['provider'], {}).get('saves_sent'):
+        sync.start(c.uid, acc['id'])
+    else:
+        sync.append_sent(c.uid, acc['id'], raw)
+    return {'id': mid}
+
+
+@router.post('/drafts')
+def draft_save(payload: str = Form(...), files: list[UploadFile] = File(default=[]), c: Ctx = Depends(ctx)):
+    p, acc, msg, raw, to, cc, bcc = _compose(c, payload, files)
+    mid, _ = store.add_message(c.con, acc['id'], raw, seen=1, draft=1, bcc=[list(x) for x in bcc])
+    if _int(p.get('draft_id')) is not None:
+        store.delete_messages(c.con, [r['id'] for r in c.con.execute('SELECT id FROM messages WHERE id=? AND draft=1', (int(p['draft_id']),))])
+    c.con.commit()
+    return {'id': mid}

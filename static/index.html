@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="tr" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Mail Masters</title>
+<link rel="icon" href="/static/img/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<div id="boot" class="boot">Mail Masters yükleniyor…</div>
+
+<main id="login" class="login" hidden>
+  <div class="login-box">
+    <div class="brand"><img src="/static/img/icon.svg" alt="" width="36" height="36"><span>Mail Masters</span></div>
+    <p class="muted">Tüm e-posta hesaplarınız tek yerde. Mastertool hesabınızla giriş yapın.</p>
+    <div id="login-msg" class="msg" hidden></div>
+
+    <form id="f-login" data-view="login" autocomplete="on">
+      <label>E-posta<input name="email" type="email" required autocomplete="username"></label>
+      <label>Parola<input name="password" type="password" required autocomplete="current-password"></label>
+      <button class="btn primary" type="submit">Giriş yap</button>
+      <div class="login-links"><a href="#" data-go="register">Hesap oluştur</a><a href="#" data-go="forgot">Parolamı unuttum</a></div>
+    </form>
+
+    <form id="f-register" data-view="register" hidden autocomplete="on">
+      <label>Ad soyad<input name="name" required maxlength="80" autocomplete="name"></label>
+      <label>E-posta<input name="email" type="email" required autocomplete="username"></label>
+      <label>Parola (en az 8 karakter)<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+      <label>Parola (tekrar)<input name="password2" type="password" required minlength="8" autocomplete="new-password"></label>
+      <button class="btn primary" type="submit">Mastertool hesabı oluştur</button>
+      <div class="login-links"><a href="#" data-go="login">Zaten hesabım var</a></div>
+    </form>
+
+    <form id="f-forgot" data-view="forgot" hidden>
+      <label>E-posta<input name="email" type="email" required autocomplete="username"></label>
+      <button class="btn primary" type="submit">Sıfırlama bağlantısı gönder</button>
+      <div class="login-links"><a href="#" data-go="login">Girişe dön</a></div>
+    </form>
+
+    <div data-view="verify" hidden>
+      <p id="verify-text"></p>
+      <button class="btn" id="resend" type="button">Doğrulama e-postasını yeniden gönder</button>
+      <div class="login-links"><a href="#" data-go="login">Girişe dön</a></div>
+    </div>
+
+    <form id="f-dev" hidden>
+      <hr>
+      <label>Geliştirme girişi (yalnız yerel)<input name="email" type="email" value="demo@ornek.test" required></label>
+      <button class="btn" type="submit">Geliştirici olarak gir</button>
+    </form>
+  </div>
+</main>
+
+<div id="app" class="app" data-pane="list" hidden>
+  <header class="top">
+    <button class="icon-btn only-narrow" id="btn-tree" type="button" aria-label="Menü"></button>
+    <a class="brand" href="/"><img src="/static/img/icon.svg" alt="" width="26" height="26"><span>Mail Masters</span></a>
+    <form id="searchbar" class="searchbar" role="search"><input type="search" name="q" placeholder="Tüm iletilerde, kişilerde, dosyalarda ara" aria-label="Ara"></form>
+    <button class="btn primary" id="btn-compose" type="button"><span class="lbl">Yeni ileti</span></button>
+    <button class="icon-btn" id="btn-theme" type="button" aria-label="Tema"></button>
+    <button class="icon-btn" id="btn-user" type="button" aria-label="Hesap"></button>
+  </header>
+  <nav class="rail" id="rail" aria-label="Görünümler"></nav>
+  <aside class="tree" id="tree"></aside>
+  <section class="content" id="content"></section>
+</div>
+
+<div id="modals"></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

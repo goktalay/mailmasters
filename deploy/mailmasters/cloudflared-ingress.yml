@@ -1,0 +1,9 @@
+# cloudflared config.yml `ingress:` listesine eklenecek parça (son `service: http_status:404` satırının ÜSTÜNE).
+# Sonra: systemctl restart cloudflared. DNS: Cloudflare panelde CNAME mailmasters.app ve www → <tünel-id>.cfargotunnel.com (proxied).
+  - hostname: mailmasters.app
+    service: unix:/run/hepgo/mailmasters.sock
+    originRequest:
+      noTLSVerify: true
+      connectTimeout: 15s
+  - hostname: www.mailmasters.app
+    service: unix:/run/hepgo/mailmasters.sock

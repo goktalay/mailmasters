@@ -1,0 +1,24 @@
+# Mail Masters yayın işi (root, oneshot). hepgo-mailmasters-deploy.path tetikler; elle: systemctl start hepgo-mailmasters-deploy
+# deploy.sh paketi doğrular, kurar, hepgo-mailmasters'ı yeniden başlatır; sağlık denetimi geçmezse önceki sürüme döner.
+[Unit]
+Description=Mail Masters sürüm yayını (deploy.sh)
+After=network.target
+# Aynı anda ikinci yayın başlamasın
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+ExecStart=/opt/hepgo/mailmasters/deploy/mailmasters/deploy.sh
+# İlk kurulumda /opt/hepgo/mailmasters henüz yoksa betik yayın deposu klonundan ya da elle kopyadan çalıştırılır:
+#   /bin/bash /opt/hepgo/fabrika-yonetim/deploy/mailmasters/deploy.sh
+Environment=MM_RELEASES=/opt/hepgo/sshmaster/data/releases/mm
+Environment=MM_APP=/opt/hepgo/mailmasters
+Environment=MM_UDS=/run/hepgo/mailmasters.sock
+Environment=MM_DEPLOY_LOG=/var/log/hepgo-mailmasters-deploy.log
+TimeoutStartSec=900
+Nice=5
+# Yayın betiği kurulum dizini, venv ve servis dışında bir yere yazmaz
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=no

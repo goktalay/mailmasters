@@ -1,0 +1,367 @@
+// Görünümler: hesaplara göre, kendi klasörlerimize göre, kişilere göre, dosyalar, arama.
+import { get, patch, post, del } from './api.js';
+import { mailPane, moveFiles, moveMessages } from './mailpane.js';
+import { folderMenu, nest, pickFolder, renderTree } from './tree.js';
+import { $, ask, btn, confirmBox, drag, fail, fmtDate, fmtSize, h, icon, iconBtn, menu, toast } from './ui.js';
+import { accountSettings, accountWizard, jobError, ROLE } from './wizard.js';
+
+const fapi = { post, patch, del, fail, confirmBox };
+const ROLE_ICON = { inbox: 'inbox', sent: 'send', drafts: 'draft', trash: 'trash' };
+
+function treeHead(title, addTitle, onAdd) {
+  return h('div', { class: 'tree-head' }, h('h2', {}, title), onAdd && iconBtn('plus', addTitle, onAdd));
+}
+
+// ---- hesaplara göre ---------------------------------------------------------------------------------
+export function accountsView(ctx) {
+  const tree = $('#tree'), content = $('#content');
+  const pane = mailPane(ctx);
+  let sel = 'all', data = [];
+
+  function folderNodes(acc) {
+    const root = [];
+    const index = new Map();
+    for (const f of acc.folders) {
+      const parts = f.delim ? f.path.split(f.delim) : [f.path];
+      let level = root, key = '';
+      parts.forEach((part, i) => {
+        key += (i ? '/' : '') + part;
+        let node = index.get(key);
+        if (!node) {
+          node = { key: `a${acc.id}:${key}`, label: part, icon: 'folder', children: [] };
+          index.set(key, node);
+          level.push(node);
+        }
+        if (i === parts.length - 1) {
+          Object.assign(node, {
+            label: f.role === 'inbox' ? 'Gelen Kutusu' : part, icon: ROLE_ICON[f.role] || 'folder', count: f.count, unread: f.unread, title: ROLE[f.role] || f.path,
+            select: () => pick(node.key, { rfolder: f.id }, `${node.label} — ${acc.email}`),
+          });
+        }
+        level = node.children;
+      });
+    }
+    return root;
+  }
+
+  function nodes() {
+    const unread = data.reduce((n, a) => n + a.unread, 0);
+    return [
+      { key: 'all', label: 'Tüm iletiler', icon: 'mail', unread, select: () => pick('all', {}, 'Tüm iletiler') },
+      { key: 'starred', label: 'Yıldızlılar', icon: 'star', select: () => pick('starred', { box: 'flagged' }, 'Yıldızlılar') },
+      ...data.map(a => {
+        const running = a.job.state === 'running';
+        return {
+          key: 'acc' + a.id, label: a.name || a.email, sub: a.name ? a.email : (a.setup_done ? '' : 'Kurulum tamamlanmadı'), icon: 'user', unread: a.unread,
+          spin: running, spinText: running && a.job.total ? `${a.job.done} / ${a.job.total} ileti` : 'Eşitleniyor',
+          err: !running && a.last_error ? jobError(a.last_error) : null,
+          select: () => a.setup_done ? pick('acc' + a.id, { account: a.id }, a.email) : accountWizard(ctx, a),
+          menu: () => [
+            { label: 'Şimdi eşitle', icon: 'refresh', fn: async () => { await post(`/accounts/${a.id}/sync`); toast('Eşitleme başladı'); ctx.changed(); } },
+            { label: 'Klasörleri seç / içe aktar', icon: 'folder', fn: () => accountWizard(ctx, a) },
+            { label: 'Hesap ayarları ve imza', icon: 'pen', fn: () => accountSettings(ctx, a) },
+          ],
+          children: [
+            ...folderNodes(a),
+            { key: `a${a.id}:drafts`, label: 'Taslaklar', icon: 'draft', count: a.drafts, select: () => pick(`a${a.id}:drafts`, { account: a.id, box: 'drafts' }, `Taslaklar — ${a.email}`) },
+            { key: `a${a.id}:trash`, label: 'Çöp kutusu', icon: 'trash', count: a.trash, select: () => pick(`a${a.id}:trash`, { account: a.id, box: 'trash' }, `Çöp kutusu — ${a.email}`) },
+          ],
+        };
+      }),
+    ];
+  }
+
+  function draw() {
+    tree.replaceChildren(treeHead('Hesaplar', 'Hesap ekle', () => accountWizard(ctx)));
+    if (!data.length) {
+      tree.append(h('div', { class: 'tree-empty' }, 'Henüz e-posta hesabı eklenmedi.', btn('Hesap ekle', () => accountWizard(ctx), 'primary', 'plus')));
+      return;
+    }
+    renderTree(tree, nodes(), sel);
+  }
+
+  function pick(key, filter, title) {
+    sel = key;
+    draw();
+    pane.load(filter, title);
+  }
+
+  async function refreshTree() {
+    data = (await get('/tree/accounts')).accounts;
+    ctx.setAccounts(data);
+    draw();
+  }
+
+  return {
+    async mount() {
+      content.replaceChildren(pane.el);
+      await refreshTree();
+      if (!data.length) {
+        pane.el.replaceWith(h('div', { class: 'empty' }, icon('mail'), h('h2', {}, 'Mail Masters\'a hoş geldiniz'),
+          h('p', { style: 'max-width:420px;margin:0' }, 'Gmail dahil tüm e-posta hesaplarınızı ekleyin; iletileriniz tek yerde toplansın, kendi klasörlerinize, kişilerinize ve takviminize göre düzenleyin.'),
+          btn('İlk hesabınızı ekleyin', () => accountWizard(ctx), 'primary', 'plus')));
+        return;
+      }
+      pick('all', {}, 'Tüm iletiler');
+    },
+    refreshTree: async full => { const had = data.length; await refreshTree(); if (!had && data.length) { content.replaceChildren(pane.el); pick('all', {}, 'Tüm iletiler'); } else if (full) pane.reload(); },
+    reloadList: () => pane.reload(),
+  };
+}
+
+// ---- kendi klasörlerimize göre ----------------------------------------------------------------------
+export function foldersView(ctx) {
+  const tree = $('#tree'), content = $('#content');
+  const pane = mailPane(ctx);
+  let sel = 'none';
+
+  async function addFolder() {
+    const name = await ask('Yeni klasör', 'Klasör adı');
+    if (name) { await post('/folders', { kind: 'mail', name }); refreshTree(); }
+  }
+
+  async function refreshTree() {
+    const t = await get('/tree/folders', { kind: 'mail' });
+    const drop = id => ids => moveMessages(ids, ctx, id).then(() => pane.reload()).catch(fail);
+    const toNode = f => ({
+      key: 'f' + f.id, label: f.name, icon: 'folder', count: f.count, unread: f.unread, accepts: 'msg', drop: drop(f.id),
+      select: () => pick('f' + f.id, { folder: f.id }, f.name), menu: () => folderMenu('mail', f, refreshTree, fapi), children: f.children.map(toNode),
+    });
+    tree.replaceChildren(treeHead('Klasörlerim', 'Yeni klasör', addFolder));
+    renderTree(tree, [
+      { key: 'all', label: 'Tüm iletiler', icon: 'mail', count: t.all.count, select: () => pick('all', {}, 'Tüm iletiler') },
+      { key: 'none', label: 'Klasörsüz', icon: 'inbox', count: t.none.count, unread: t.none.unread, accepts: 'msg', drop: drop(null), select: () => pick('none', { folder: 'none' }, 'Klasörsüz iletiler') },
+      ...nest(t.folders).map(toNode),
+    ], sel);
+    if (!t.folders.length) {
+      tree.append(h('div', { class: 'tree-empty' }, 'Kendi klasörlerinizi oluşturun; iletileri sürükleyerek ya da "Taşı" ile içine koyun. Bu klasörler posta sağlayıcınızdan bağımsızdır.',
+        btn('Yeni klasör', addFolder, 'primary', 'plus')));
+    }
+  }
+
+  function pick(key, filter, title) { sel = key; refreshTree(); pane.load(filter, title); }
+
+  return {
+    async mount() { content.replaceChildren(pane.el); pick('none', { folder: 'none' }, 'Klasörsüz iletiler'); },
+    refreshTree: async full => { await refreshTree(); if (full) pane.reload(); },
+    reloadList: () => pane.reload(),
+  };
+}
+
+// ---- kişilere göre ------------------------------------------------------------------------------------
+export function contactsView(ctx) {
+  const tree = $('#tree'), content = $('#content');
+  const pane = mailPane(ctx);
+  let sel = 'unknown', contacts = [];
+
+  function contactHeader(c) {
+    return h('div', { class: 'contact-head' }, h('div', { class: 'avatar' }, (c.name[0] || '?').toUpperCase()),
+      h('div', { class: 'grow' }, h('b', {}, c.name), h('div', { class: 'muted', style: 'font-size:12px;overflow-wrap:anywhere' }, c.emails.map(e => e.email).join(', ') || 'E-posta adresi yok'),
+        c.note && h('div', { style: 'font-size:12px' }, c.note)),
+      btn('Yaz', () => ctx.compose({ to: c.emails.map(e => `${c.name} <${e.email}>`).join(', ') }), 'small', 'pen'),
+      iconBtn('pen', 'Kişiyi düzenle', () => ctx.contactDialog(c)));
+  }
+
+  function showContact(c) {
+    sel = 'c' + c.id;
+    content.replaceChildren(pane.el);
+    pane.load({ contact: c.id }, c.name, { header: contactHeader(c), empty: 'Bu kişiyle yazışma bulunamadı' });
+    draw();
+  }
+
+  async function showUnknown() {
+    sel = 'unknown';
+    draw();
+    const q = h('input', { type: 'search', placeholder: 'Adres ara', oninput: () => { clearTimeout(q.t); q.t = setTimeout(load, 250); } });
+    const body = h('div', { class: 'page-body' });
+    content.replaceChildren(h('div', { class: 'page' },
+      h('div', { class: 'page-head' }, iconBtn('menu', 'Rehber', () => ctx.pane('tree'), 'only-narrow'), h('h2', {}, 'Rehberde olmayan adresler'), q), body));
+    ctx.pane('list');
+    async function load() {
+      const list = (await get('/addresses', { q: q.value })).addresses;
+      if (!list.length) { body.replaceChildren(h('div', { class: 'empty' }, 'Yazıştığınız tüm adresler rehberde ya da henüz ileti yok.')); return; }
+      body.replaceChildren(h('table', { class: 'grid' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Adres'), h('th', { class: 'sub' }, 'Ad'), h('th', {}, 'İleti'), h('th', {}))),
+        h('tbody', {}, list.map(a => h('tr', {},
+          h('td', { class: 'name' }, h('a', { href: '#', onclick: e => { e.preventDefault(); content.replaceChildren(pane.el); pane.load({ addr: a.email }, a.email); } }, a.email)),
+          h('td', { class: 'sub' }, a.name), h('td', {}, a.count),
+          h('td', { style: 'text-align:right;white-space:nowrap' },
+            btn('Kişi oluştur', () => ctx.contactDialog({ name: a.name || a.email.split('@')[0], emails: [a.email] }), 'small', 'plus'), ' ',
+            contacts.length ? btn('Kişiye ekle', e => menu(e.currentTarget, contacts.map(c => ({
+              label: c.name, icon: 'user', fn: async () => { await patch('/contacts/' + c.id, { add_email: a.email }); toast(`${a.email}, ${c.name} kişisine eklendi`, 'ok'); await refreshTree(); load(); },
+            }))), 'small') : null))))));
+    }
+    load().catch(fail);
+  }
+
+  function draw() {
+    tree.replaceChildren(treeHead('Rehber', 'Yeni kişi', e => menu(e.currentTarget, [
+      { label: 'Yeni kişi', icon: 'user', fn: () => ctx.contactDialog({}) },
+      { label: 'Yeni grup', icon: 'folder', fn: async () => { const name = await ask('Yeni grup', 'Grup adı'); if (name) { await post('/folders', { kind: 'contact', name }); refreshTree(); } } },
+    ])));
+    const person = c => ({
+      key: 'c' + c.id, label: c.name, icon: 'user', count: c.count, select: () => showContact(c),
+      menu: () => [
+        { label: 'Düzenle', icon: 'pen', fn: () => ctx.contactDialog(c) },
+        { label: 'Gruba taşı', icon: 'move', fn: async () => { const g = await pickFolder('contact', 'Kişiyi gruba taşı'); if (g !== undefined) { await patch('/contacts/' + c.id, { folder_id: g }); refreshTree(); } } },
+        'sep',
+        { label: 'Kişiyi sil', icon: 'trash', danger: true, fn: async () => { if (await confirmBox('Kişiyi sil', `${c.name} rehberden silinsin mi? İletiler silinmez.`, 'Sil', true)) { await del('/contacts/' + c.id); if (sel === 'c' + c.id) showUnknown(); refreshTree(); } } },
+      ],
+    });
+    const group = g => ({
+      key: 'g' + g.id, label: g.name, icon: 'users', children: [...g.children.map(group), ...contacts.filter(c => c.folder_id === g.id).map(person)],
+      menu: () => [{ label: 'Bu gruba kişi ekle', icon: 'plus', fn: () => ctx.contactDialog({ folder_id: g.id }) }, ...folderMenu('contact', g, refreshTree, fapi)],
+    });
+    renderTree(tree, [
+      { key: 'unknown', label: 'Rehberde olmayanlar', icon: 'mail', select: showUnknown },
+      ...nest(draw.groups || []).map(group),
+      ...contacts.filter(c => c.folder_id == null).map(person),
+    ], sel);
+    if (!contacts.length) tree.append(h('div', { class: 'tree-empty' }, 'Kişi oluşturup e-posta adreslerini bağlayın; farklı adreslerden gelen iletiler o kişinin altında toplanır.'));
+  }
+
+  async function refreshTree() {
+    const [c, g] = await Promise.all([get('/contacts'), get('/tree/folders', { kind: 'contact' })]);
+    contacts = c.contacts; draw.groups = g.folders;
+    draw();
+  }
+
+  return {
+    async mount(args = {}) {
+      await refreshTree();
+      const c = args.contact && contacts.find(x => x.id === args.contact);
+      c ? showContact(c) : showUnknown();
+    },
+    refreshTree: async full => {
+      await refreshTree();
+      if (!full) return;
+      const c = contacts.find(x => 'c' + x.id === sel);
+      c ? showContact(c) : showUnknown();
+    },
+    reloadList: () => pane.reload(),
+  };
+}
+
+// ---- dosyalar (ekler) -----------------------------------------------------------------------------------
+const TYPES = [['', 'Tümü'], ['application/pdf', 'PDF'], ['image/', 'Görseller'], ['application/', 'Belgeler'], ['text/', 'Metin'], ['video/', 'Video'], ['audio/', 'Ses']];
+
+export function filesView(ctx) {
+  const tree = $('#tree'), content = $('#content');
+  const st = { key: 'all', folder: null, title: 'Tüm dosyalar', type: '', q: '', sel: new Set(), files: [], total: 0 };
+  const body = h('div', { class: 'page-body' }), chips = h('div', { class: 'chips' }), bulk = h('span', {}), titleEl = h('h2', {});
+  const q = h('input', { type: 'search', placeholder: 'Dosya adı ara', oninput: () => { clearTimeout(q.t); q.t = setTimeout(() => { st.q = q.value; load(); }, 250); } });
+
+  function drawChips() {
+    chips.replaceChildren(...TYPES.map(([v, label]) => h('button', { type: 'button', class: 'chip' + (st.type === v ? ' on' : ''), onclick: () => { st.type = v; drawChips(); load(); } }, label)));
+  }
+  function drawBulk() {
+    bulk.replaceChildren(...(st.sel.size ? [btn(`${st.sel.size} dosyayı taşı`, async () => { try { if (await moveFiles([...st.sel], ctx)) load(); } catch (e) { fail(e); } }, 'small', 'move')] : []));
+  }
+  async function load(more = false) {
+    try {
+      const r = await get('/attachments', { folder: st.folder, type: st.type, q: st.q, limit: 100, offset: more ? st.files.length : 0 });
+      st.files = more ? st.files.concat(r.files) : r.files; st.total = r.total;
+    } catch (e) { fail(e); return; }
+    if (!more) st.sel.clear();
+    drawBulk();
+    titleEl.textContent = `${st.title} (${st.total})`;
+    if (!st.files.length) { body.replaceChildren(h('div', { class: 'empty' }, icon('file'), 'Burada dosya yok')); return; }
+    body.replaceChildren(h('table', { class: 'grid' },
+      h('thead', {}, h('tr', {}, h('th', {}), h('th', {}, 'Dosya'), h('th', {}, 'Boyut'), h('th', { class: 'sub' }, 'Gönderen'), h('th', { class: 'sub' }, 'İleti'), h('th', {}, 'Tarih'), h('th', {}))),
+      h('tbody', {}, st.files.map(f => {
+        const check = h('input', { type: 'checkbox', checked: st.sel.has(f.id), onchange: () => { check.checked ? st.sel.add(f.id) : st.sel.delete(f.id); drawBulk(); } });
+        const tr = h('tr', { draggable: true },
+          h('td', {}, check), h('td', { class: 'name' }, h('a', { href: `/api/attachments/${f.id}/download`, title: f.filename }, f.filename)),
+          h('td', { style: 'white-space:nowrap' }, fmtSize(f.size)), h('td', { class: 'sub' }, f.from_name || f.from_addr),
+          h('td', { class: 'sub' }, h('a', { href: '#', onclick: e => { e.preventDefault(); ctx.openMessage(f.message_id); } }, f.subject || '(konu yok)')),
+          h('td', { style: 'white-space:nowrap' }, fmtDate(f.date)),
+          h('td', {}, iconBtn('more', 'Seçenekler', e => menu(e.currentTarget, [
+            { label: 'İndir', icon: 'download', fn: () => { location.href = `/api/attachments/${f.id}/download`; } },
+            { label: 'Klasöre taşı', icon: 'move', fn: async () => { try { if (await moveFiles([f.id], ctx)) load(); } catch (err) { fail(err); } } },
+            { label: 'İletiyi aç', icon: 'mail', fn: () => ctx.openMessage(f.message_id) },
+          ]))));
+        tr.addEventListener('dragstart', e => drag.set(e, 'file', st.sel.has(f.id) ? [...st.sel] : [f.id]));
+        return tr;
+      }))),
+    st.files.length < st.total ? h('div', { class: 'more-row' }, btn('Daha fazla göster', () => load(true), 'small')) : null);
+  }
+
+  async function refreshTree() {
+    const t = await get('/tree/folders', { kind: 'file' });
+    const drop = id => ids => moveFiles(ids, ctx, id).then(() => load()).catch(fail);
+    const toNode = f => ({
+      key: 'f' + f.id, label: f.name, icon: 'folder', count: f.count, accepts: 'file', drop: drop(f.id), select: () => pick('f' + f.id, f.id, f.name),
+      menu: () => folderMenu('file', f, refreshTree, fapi), children: f.children.map(toNode),
+    });
+    const add = async () => { const name = await ask('Yeni dosya klasörü', 'Klasör adı'); if (name) { await post('/folders', { kind: 'file', name }); refreshTree(); } };
+    tree.replaceChildren(treeHead('Dosyalar', 'Yeni klasör', add));
+    renderTree(tree, [
+      { key: 'all', label: 'Tüm dosyalar', icon: 'file', count: t.all.count, select: () => pick('all', null, 'Tüm dosyalar') },
+      { key: 'none', label: 'Klasörsüz', icon: 'inbox', count: t.none.count, accepts: 'file', drop: drop(null), select: () => pick('none', 'none', 'Klasörsüz dosyalar') },
+      ...nest(t.folders).map(toNode),
+    ], st.key);
+    if (!t.folders.length) tree.append(h('div', { class: 'tree-empty' }, 'İletilerle gelen ekler burada toplanır. Klasör oluşturup dosyaları içine taşıyabilirsiniz.', btn('Yeni klasör', add, 'primary', 'plus')));
+  }
+  function pick(key, folder, title) { st.key = key; st.folder = folder; st.title = title; ctx.pane('list'); refreshTree(); load(); }
+
+  return {
+    async mount() {
+      content.replaceChildren(h('div', { class: 'page' },
+        h('div', { class: 'page-head' }, iconBtn('menu', 'Klasörler', () => ctx.pane('tree'), 'only-narrow'), titleEl, bulk, q), h('div', { class: 'page-head' }, chips), body));
+      drawChips();
+      await refreshTree();
+      await load();
+    },
+    refreshTree: async full => { await refreshTree(); if (full) load(); },
+  };
+}
+
+// ---- arama ------------------------------------------------------------------------------------------------
+export function searchView(ctx) {
+  const tree = $('#tree'), content = $('#content');
+  const input = h('input', { type: 'search', placeholder: 'İletilerde, kişilerde, dosyalarda ve takvimde ara', autofocus: true });
+  const body = h('div', { class: 'page-body' });
+  let last = '';
+
+  const section = (title, items) => items.length ? h('div', { class: 'section' }, h('h3', {}, title), items) : null;
+  async function run(q) {
+    last = q = (q ?? input.value).trim();
+    input.value = q;
+    const recent = q ? [q, ...(JSON.parse(sessionStorage.getItem('mm.recent') || '[]')).filter(x => x !== q)].slice(0, 8) : null;
+    if (recent) { sessionStorage.setItem('mm.recent', JSON.stringify(recent)); drawTree(); }
+    if (q.length < 2) { body.replaceChildren(h('div', { class: 'empty' }, icon('search'), 'Aramak için en az iki harf yazın')); return; }
+    body.replaceChildren(h('div', { class: 'empty' }, h('span', { class: 'spin' })));
+    let r;
+    try { r = await get('/search', { q }); } catch (e) { fail(e); return; }
+    if (q !== last) return;
+    const none = !r.messages.length && !r.contacts.length && !r.files.length && !r.events.length;
+    body.replaceChildren(...(none ? [h('div', { class: 'empty' }, `"${q}" için sonuç bulunamadı`)] : [
+      section('Kişiler', r.contacts.map(c => h('div', { class: 'result', onclick: () => ctx.go('contacts', { contact: c.id }) }, icon('user'), h('span', { class: 't' }, c.name)))),
+      section('Takvim', r.events.map(e => h('div', { class: 'result', onclick: () => ctx.go('calendar', { date: e.start }) }, icon('calendar'), h('span', { class: 't' }, e.title), h('span', { class: 'muted' }, fmtDate(e.start))))),
+      section('Dosyalar', r.files.map(f => h('div', { class: 'result' }, icon('file'),
+        h('a', { class: 't', href: `/api/attachments/${f.id}/download` }, f.filename), h('span', { class: 'muted' }, fmtSize(f.size)),
+        iconBtn('mail', 'İletiyi aç', () => ctx.openMessage(f.message_id))))),
+      section(`İletiler (${r.total}${r.total > r.messages.length ? ', ilk ' + r.messages.length : ''})`, r.messages.map(m => h('div', { class: 'row' + (m.seen ? '' : ' unread'), onclick: () => ctx.openMessage(m.id) },
+        h('span', {}), h('span', {}), h('span', { class: 'who' }, m.outgoing ? 'Kime: ' + (m.to.map(t => t[0] || t[1]).join(', ') || '—') : (m.from_name || m.from_addr)),
+        h('span', { class: 'when' }, m.has_att ? icon('clip') : null, fmtDate(m.date)), h('span', { class: 'subj' }, m.subject || '(konu yok)'), h('span', { class: 'snip' }, m.snippet)))),
+    ].filter(Boolean)));
+  }
+  function drawTree() {
+    const recent = JSON.parse(sessionStorage.getItem('mm.recent') || '[]');
+    tree.replaceChildren(treeHead('Arama'), recent.length
+      ? h('ul', {}, recent.map(q => h('li', {}, h('div', { class: 'node', onclick: () => { ctx.pane('list'); run(q); } }, icon('search'), h('span', { class: 'label' }, q)))))
+      : h('div', { class: 'tree-empty' }, 'Konu, gönderen, alıcı, ileti metni ve ek adlarında arama yapılır. Türkçe harfler olmadan da yazabilirsiniz.'));
+  }
+  input.addEventListener('input', () => { clearTimeout(input.t); input.t = setTimeout(() => run(), 300); });
+
+  return {
+    async mount(args = {}) {
+      content.replaceChildren(h('div', { class: 'page' }, h('div', { class: 'searchbig' }, input), body));
+      drawTree();
+      ctx.pane('list');
+      await run(args.q ?? '');
+      input.focus();
+    },
+    refreshTree: async full => { if (full && last) run(last); },
+  };
+}

@@ -1,0 +1,127 @@
+"""SQLite katmanı: merkez veritabanı (kullanıcılar, oturumlar) ve kullanıcı başına posta veritabanı."""
+import sqlite3
+import threading
+import time
+
+from . import config
+
+CENTRAL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY, mt_user_id TEXT UNIQUE NOT NULL, email TEXT NOT NULL, name TEXT DEFAULT '',
+  created INT NOT NULL, last_seen INT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(
+  token_hash TEXT PRIMARY KEY, user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires INT NOT NULL, created INT NOT NULL);
+"""
+
+USER_SCHEMA = """
+CREATE TABLE accounts(
+  id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT DEFAULT '', provider TEXT DEFAULT 'custom',
+  imap_host TEXT, imap_port INT, imap_sec TEXT DEFAULT 'ssl',
+  smtp_host TEXT, smtp_port INT, smtp_sec TEXT DEFAULT 'ssl',
+  username TEXT, secret BLOB, signature TEXT DEFAULT '', color TEXT DEFAULT '',
+  import_since INT, setup_done INT DEFAULT 0, last_sync INT, last_error TEXT DEFAULT '', created INT);
+CREATE TABLE rfolders(
+  id INTEGER PRIMARY KEY, account_id INT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  path TEXT NOT NULL, name TEXT NOT NULL, delim TEXT DEFAULT '/', role TEXT DEFAULT '',
+  selected INT DEFAULT 0, uidvalidity INT, total INT DEFAULT 0, UNIQUE(account_id, path));
+CREATE TABLE folders(
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, parent_id INT REFERENCES folders(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, created INT);
+CREATE TABLE messages(
+  id INTEGER PRIMARY KEY, account_id INT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  msgkey TEXT NOT NULL, subject TEXT DEFAULT '', from_name TEXT DEFAULT '', from_addr TEXT DEFAULT '',
+  to_addrs TEXT DEFAULT '[]', cc_addrs TEXT DEFAULT '[]', bcc_addrs TEXT DEFAULT '[]',
+  date INT NOT NULL, size INT DEFAULT 0, seen INT DEFAULT 0, flagged INT DEFAULT 0,
+  draft INT DEFAULT 0, outgoing INT DEFAULT 0, deleted INT DEFAULT 0, has_att INT DEFAULT 0,
+  snippet TEXT DEFAULT '', body_text TEXT DEFAULT '', body_html TEXT DEFAULT '',
+  message_id TEXT DEFAULT '', in_reply_to TEXT DEFAULT '', refs TEXT DEFAULT '',
+  folder_id INT REFERENCES folders(id) ON DELETE SET NULL, created INT,
+  UNIQUE(account_id, msgkey));
+CREATE INDEX messages_date ON messages(date);
+CREATE INDEX messages_folder ON messages(folder_id);
+CREATE INDEX messages_from ON messages(from_addr);
+CREATE TABLE msg_loc(
+  message_id INT REFERENCES messages(id) ON DELETE SET NULL,   -- NULL: kullanıcı kalıcı sildi; yeniden indirilmez
+  rfolder_id INT NOT NULL REFERENCES rfolders(id) ON DELETE CASCADE,
+  uid INT NOT NULL, PRIMARY KEY(rfolder_id, uid));
+CREATE INDEX msg_loc_message ON msg_loc(message_id);
+CREATE TABLE msg_addr(
+  message_id INT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, addr TEXT NOT NULL, kind TEXT NOT NULL);
+CREATE INDEX msg_addr_addr ON msg_addr(addr);
+CREATE INDEX msg_addr_message ON msg_addr(message_id);
+CREATE TABLE blobs(sha TEXT PRIMARY KEY, data BLOB NOT NULL, size INT NOT NULL);
+CREATE TABLE attachments(
+  id INTEGER PRIMARY KEY, message_id INT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  filename TEXT DEFAULT '', mime TEXT DEFAULT 'application/octet-stream', size INT DEFAULT 0,
+  sha TEXT NOT NULL, cid TEXT DEFAULT '', inline INT DEFAULT 0,
+  folder_id INT REFERENCES folders(id) ON DELETE SET NULL);
+CREATE INDEX attachments_message ON attachments(message_id);
+CREATE INDEX attachments_sha ON attachments(sha);
+CREATE TABLE contacts(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT DEFAULT '',
+  folder_id INT REFERENCES folders(id) ON DELETE SET NULL, created INT);
+CREATE TABLE contact_emails(
+  email TEXT PRIMARY KEY, contact_id INT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE);
+CREATE TABLE events(
+  id INTEGER PRIMARY KEY, message_id INT REFERENCES messages(id) ON DELETE SET NULL,
+  title TEXT NOT NULL, note TEXT DEFAULT '', start INT NOT NULL, end INT NOT NULL, all_day INT DEFAULT 0,
+  remind_at INT, reminded INT DEFAULT 0, created INT);
+CREATE INDEX events_start ON events(start);
+CREATE VIRTUAL TABLE msg_fts USING fts5(subject, sender, recipients, body, files, tokenize='unicode61 remove_diacritics 2');
+"""
+USER_VERSION = 1
+
+_init_lock = threading.Lock()
+_ready = set()
+
+
+def _connect(path):
+    con = sqlite3.connect(path, timeout=30, check_same_thread=False)   # istek başına bağlantı; kurulum ve kapanış ayrı iş parçacığında olabilir
+    con.row_factory = sqlite3.Row
+    con.execute('PRAGMA foreign_keys=ON')
+    con.execute('PRAGMA journal_mode=WAL')
+    con.execute('PRAGMA synchronous=NORMAL')
+    return con
+
+
+def central():
+    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    path = config.DATA_DIR / 'central.db'
+    con = _connect(path)
+    if path not in _ready:
+        with _init_lock:
+            con.executescript(CENTRAL_SCHEMA)
+            _ready.add(path)
+    return con
+
+
+def user_dir(user_id):
+    return config.DATA_DIR / 'users' / str(int(user_id))
+
+
+def user_db(user_id):
+    d = user_dir(user_id)
+    path = d / 'mail.db'
+    if path not in _ready:
+        with _init_lock:
+            d.mkdir(parents=True, exist_ok=True)
+            con = _connect(path)
+            if con.execute('PRAGMA user_version').fetchone()[0] < USER_VERSION:
+                con.executescript(USER_SCHEMA)
+                con.execute(f'PRAGMA user_version={USER_VERSION}')
+                con.commit()
+            con.close()
+            _ready.add(path)
+    return _connect(path)
+
+
+def all_user_ids():
+    root = config.DATA_DIR / 'users'
+    if not root.exists():
+        return []
+    return sorted(int(p.name) for p in root.iterdir() if p.name.isdigit() and (p / 'mail.db').exists())
+
+
+def now():
+    return int(time.time())

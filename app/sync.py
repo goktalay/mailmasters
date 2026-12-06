@@ -1,0 +1,220 @@
+"""Arka plan işleri: içe aktarma / eşitleme, bayrakların sunucuya yazılması, Gönderilenler'e ekleme."""
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from . import config, security, store
+from . import db as dbm
+from .imapc import Imap, ImapError
+
+log = logging.getLogger('mailmasters.sync')
+BATCH = 20
+JOBS = {}                      # (user_id, account_id) -> durum sözlüğü
+_locks = {}
+_guard = threading.Lock()
+_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='mm-bg')
+_stop = threading.Event()
+
+
+def _lock(key):
+    with _guard:
+        return _locks.setdefault(key, threading.Lock())
+
+
+def job_state(user_id, account_id):
+    return dict(JOBS.get((user_id, account_id)) or {'state': 'idle'})
+
+
+def refresh_folders(con, account_id, imap):
+    """Sunucudaki klasör listesini rfolders tablosuna işler; yeni klasörler seçili gelmez."""
+    seen = set()
+    for f in imap.folders():
+        seen.add(f['path'])
+        con.execute('INSERT INTO rfolders(account_id,path,name,delim,role) VALUES(?,?,?,?,?) '
+                    'ON CONFLICT(account_id,path) DO UPDATE SET name=excluded.name, delim=excluded.delim, role=excluded.role',
+                    (account_id, f['path'], f['name'], f['delim'], f['role']))
+    return seen
+
+
+def start(user_id, account_id):
+    """Hesap için eşitleme işini başlatır; zaten çalışıyorsa dokunmaz."""
+    key = (user_id, account_id)
+    lock = _lock(key)
+    if not lock.acquire(blocking=False):
+        return False
+    JOBS[key] = {'state': 'running', 'folder': '', 'done': 0, 'total': 0, 'added': 0, 'error': '', 'started': dbm.now()}
+
+    def work():
+        try:
+            run(user_id, account_id, JOBS[key])
+        finally:
+            lock.release()
+    threading.Thread(target=work, daemon=True, name=f'mm-sync-{user_id}-{account_id}').start()
+    return True
+
+
+def run(user_id, account_id, job):
+    con = dbm.user_db(user_id)
+    try:
+        acc = con.execute('SELECT * FROM accounts WHERE id=?', (account_id,)).fetchone()
+        if not acc:
+            job.update(state='error', error='not_found')
+            return
+        with Imap(acc, security.unseal(acc['secret'])) as imap:
+            refresh_folders(con, account_id, imap)
+            con.commit()
+            folders = con.execute('SELECT * FROM rfolders WHERE account_id=? AND selected=1 ORDER BY (role=?) DESC, path', (account_id, 'inbox')).fetchall()
+            plan = []
+            for f in folders:
+                try:
+                    st = imap.status(f['path'])
+                    imap.select(f['path'])
+                    if f['uidvalidity'] and st['uidvalidity'] and f['uidvalidity'] != st['uidvalidity']:
+                        con.execute('DELETE FROM msg_loc WHERE rfolder_id=?', (f['id'],))
+                    con.execute('UPDATE rfolders SET uidvalidity=?, total=? WHERE id=?', (st['uidvalidity'] or f['uidvalidity'], st['messages'], f['id']))
+                    con.commit()
+                    have = {r['uid'] for r in con.execute('SELECT uid FROM msg_loc WHERE rfolder_id=?', (f['id'],))}
+                    server = imap.uids(acc['import_since'])
+                    missing = sorted((u for u in server if u not in have), reverse=True)
+                    plan.append((f, missing, sorted(have & set(server), reverse=True)[:300]))
+                    job['total'] += len(missing)
+                except ImapError as e:
+                    log.warning('klasör atlandı %s: %s %s', f['path'], e.code, e.detail)
+            for f, missing, known in plan:
+                job['folder'] = f['name']
+                imap.select(f['path'])
+                _refresh_flags(con, imap, f, known)
+                for i in range(0, len(missing), BATCH):
+                    if _stop.is_set():
+                        return
+                    if not con.execute('SELECT 1 FROM accounts WHERE id=?', (account_id,)).fetchone():
+                        job.update(state='error', error='not_found')
+                        return
+                    _fetch_batch(con, imap, account_id, f, missing[i:i + BATCH], job)
+                    con.commit()
+                    if (dbm.user_dir(user_id) / 'mail.db').stat().st_size > config.QUOTA_MB * 1024 * 1024:
+                        raise ImapError('quota_exceeded')
+        con.execute("UPDATE accounts SET last_sync=?, last_error='' WHERE id=?", (dbm.now(), account_id))
+        con.commit()
+        job.update(state='done', folder='')
+    except ImapError as e:
+        log.warning('eşitleme hatası u%s a%s: %s %s', user_id, account_id, e.code, e.detail)
+        _fail(con, account_id, job, e.code)
+    except Exception:
+        log.exception('eşitleme çöktü u%s a%s', user_id, account_id)
+        _fail(con, account_id, job, 'internal')
+    finally:
+        con.close()
+
+
+def _fail(con, account_id, job, code):
+    job.update(state='error', error=code)
+    try:
+        con.rollback()
+        con.execute('UPDATE accounts SET last_error=? WHERE id=?', (code, account_id))
+        con.commit()
+    except Exception:
+        pass
+
+
+def _refresh_flags(con, imap, f, uids):
+    """Sunucuda okundu/yıldız durumu değişmiş son iletileri yerelde günceller."""
+    for uid, m in imap.meta(uids).items():
+        con.execute('UPDATE messages SET seen=?, flagged=? WHERE id=(SELECT message_id FROM msg_loc WHERE rfolder_id=? AND uid=?) AND (seen!=? OR flagged!=?)',
+                    (m['seen'], m['flagged'], f['id'], uid, m['seen'], m['flagged']))
+    con.commit()
+
+
+def _fetch_batch(con, imap, account_id, f, uids, job):
+    meta = imap.meta(uids)
+    wanted = [u for u in uids if u in meta and meta[u]['size'] <= config.MAX_MESSAGE_BYTES]
+    bodies = imap.bodies(wanted)
+    for uid in uids:
+        raw = bodies.get(uid)
+        if raw is not None:
+            m = meta[uid]
+            mid, new = store.add_message(con, account_id, raw, seen=m['seen'], flagged=m['flagged'], fallback_date=m['internaldate'],
+                                         outgoing=int(f['role'] == 'sent'))
+            con.execute('INSERT OR REPLACE INTO msg_loc(message_id,rfolder_id,uid) VALUES(?,?,?)', (mid, f['id'], uid))
+            job['added'] += int(new)
+        job['done'] += 1
+
+
+def push_flag(user_id, message_ids, flag, on):
+    """Okundu / yıldız değişikliğini IMAP sunucusuna arka planda yazar."""
+    def work():
+        con = dbm.user_db(user_id)
+        try:
+            marks = ','.join('?' * len(message_ids))
+            rows = con.execute(f'SELECT l.uid, r.path, r.account_id FROM msg_loc l JOIN rfolders r ON r.id=l.rfolder_id WHERE l.message_id IN ({marks})',
+                               message_ids).fetchall()
+            by_account = {}
+            for r in rows:
+                by_account.setdefault(r['account_id'], []).append(r)
+            for account_id, items in by_account.items():
+                acc = con.execute('SELECT * FROM accounts WHERE id=?', (account_id,)).fetchone()
+                try:
+                    with Imap(acc, security.unseal(acc['secret'])) as imap:
+                        for r in items:
+                            imap.set_flag(r['path'], r['uid'], flag, on)
+                except ImapError as e:
+                    log.warning('bayrak yazılamadı a%s: %s', account_id, e.code)
+        except Exception:
+            log.exception('bayrak işi çöktü')
+        finally:
+            con.close()
+    if message_ids:
+        _pool.submit(work)
+
+
+def append_sent(user_id, account_id, raw):
+    """Gönderilen iletiyi sunucunun Gönderilenler klasörüne ekler, ardından eşitler."""
+    def work():
+        con = dbm.user_db(user_id)
+        try:
+            acc = con.execute('SELECT * FROM accounts WHERE id=?', (account_id,)).fetchone()
+            sent = con.execute("SELECT path FROM rfolders WHERE account_id=? AND role='sent' ORDER BY selected DESC LIMIT 1", (account_id,)).fetchone()
+            if acc and sent:
+                with Imap(acc, security.unseal(acc['secret'])) as imap:
+                    imap.append(sent['path'], raw)
+        except ImapError as e:
+            log.warning('Gönderilenler\'e eklenemedi a%s: %s', account_id, e.code)
+        except Exception:
+            log.exception('Gönderilenler işi çöktü')
+        finally:
+            con.close()
+        start(user_id, account_id)
+    _pool.submit(work)
+
+
+def _periodic():
+    while not _stop.wait(config.SYNC_INTERVAL_S):
+        for user_id in dbm.all_user_ids():
+            try:
+                con = dbm.user_db(user_id)
+                ids = [r['id'] for r in con.execute('SELECT id FROM accounts WHERE setup_done=1')]
+                con.close()
+            except Exception:
+                continue
+            for account_id in ids:
+                key = (user_id, account_id)
+                lock = _lock(key)
+                if _stop.is_set() or not lock.acquire(blocking=False):
+                    continue
+                try:
+                    JOBS[key] = {'state': 'running', 'folder': '', 'done': 0, 'total': 0, 'added': 0, 'error': '', 'started': dbm.now()}
+                    run(user_id, account_id, JOBS[key])
+                finally:
+                    lock.release()
+                time.sleep(1)
+
+
+def start_periodic():
+    _stop.clear()
+    if config.SYNC_INTERVAL_S > 0:
+        threading.Thread(target=_periodic, daemon=True, name='mm-periodic').start()
+
+
+def stop():
+    _stop.set()

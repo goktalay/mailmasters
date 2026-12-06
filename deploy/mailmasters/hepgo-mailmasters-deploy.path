@@ -1,0 +1,13 @@
+# Mail Masters otomatik yayın tetikleyicisi (root). Hesap servisi (hepgo kullanıcısı) POST /api/mm/web-releases ile paketi
+# /opt/hepgo/sshmaster/data/releases/mm/<v>/ altına yazar ve `latest` dosyasını atomik olarak yeniler; bu unit o dosyayı izler.
+# Kurulum: cp hepgo-mailmasters-deploy.{path,service} /etc/systemd/system/ && systemctl daemon-reload &&
+#          systemctl enable --now hepgo-mailmasters-deploy.path
+[Unit]
+Description=Mail Masters yeni sürüm izleyicisi (releases/mm/latest)
+
+[Path]
+PathChanged=/opt/hepgo/sshmaster/data/releases/mm/latest
+Unit=hepgo-mailmasters-deploy.service
+
+[Install]
+WantedBy=multi-user.target

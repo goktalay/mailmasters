@@ -1,0 +1,213 @@
+// İleti listesi + okuyucu. Hesap, klasör, kişi ve arama görünümleri aynı bileşeni farklı süzgeçlerle kullanır.
+import { get, patch, post } from './api.js';
+import { pickFolder } from './tree.js';
+import { btn, confirmBox, drag, fail, fmtDate, fmtFull, fmtSize, h, icon, iconBtn, menu, modal, person, toast } from './ui.js';
+
+const QUICK = [['all', 'Tümü'], ['unread', 'Okunmamış'], ['flagged', 'Yıldızlı'], ['att', 'Ekli']];
+
+export async function moveMessages(ids, ctx, folderId) {
+  if (folderId === undefined) folderId = await pickFolder('mail', 'İletiyi klasöre taşı');
+  if (folderId === undefined) return false;
+  await patch('/messages', { ids, folder_id: folderId });
+  toast(ids.length > 1 ? `${ids.length} ileti taşındı` : 'İleti taşındı', 'ok');
+  ctx.changed();
+  return true;
+}
+
+export async function moveFiles(ids, ctx, folderId) {
+  if (folderId === undefined) folderId = await pickFolder('file', 'Dosyayı klasöre taşı');
+  if (folderId === undefined) return false;
+  await patch('/attachments', { ids, folder_id: folderId });
+  toast(ids.length > 1 ? `${ids.length} dosya taşındı` : 'Dosya taşındı', 'ok');
+  ctx.changed();
+  return true;
+}
+
+/** Tek iletiyi verilen kutuya çizer. hooks: {onChange(msg), onGone(id), onBack()} */
+export async function renderReader(box, id, ctx, hooks = {}) {
+  box.replaceChildren(h('div', { class: 'empty' }, h('span', { class: 'spin' })));
+  let m;
+  try { m = await get('/messages/' + id); } catch (e) { box.replaceChildren(h('div', { class: 'empty' }, e.message)); return; }
+  if (!m.seen) {
+    patch('/messages', { ids: [id], seen: true }).then(() => { m.seen = 1; hooks.onChange?.(m); ctx.changed(); }).catch(() => {});
+  }
+  const frame = h('iframe', { sandbox: 'allow-popups allow-popups-to-escape-sandbox', referrerPolicy: 'no-referrer', title: 'İleti içeriği', src: `/api/messages/${id}/body` });
+  const banner = m.remote_images ? h('div', { class: 'banner' }, 'Gizliliğiniz için uzak görseller gösterilmiyor.',
+    btn('Görselleri göster', e => { frame.src = `/api/messages/${id}/body?images=1`; e.currentTarget.parentElement.remove(); }, 'small')) : null;
+
+  const star = iconBtn('star', 'Yıldızla', async () => {
+    await patch('/messages', { ids: [id], flagged: !m.flagged });
+    m.flagged = m.flagged ? 0 : 1;
+    star.classList.toggle('on', !!m.flagged);
+    hooks.onChange?.(m); ctx.changed();
+  }, 'star' + (m.flagged ? ' on' : ''));
+
+  const remove = async () => {
+    if (m.deleted || m.draft) {
+      if (!await confirmBox('Kalıcı olarak sil', 'Bu ileti Mail Masters\'tan kalıcı olarak silinsin mi? Posta sunucunuzdaki kopyaya dokunulmaz.', 'Kalıcı sil', true)) return;
+      await post('/messages/purge', { ids: [id] });
+    } else {
+      await patch('/messages', { ids: [id], deleted: true });
+      toast('İleti çöp kutusuna taşındı', '', { label: 'Geri al', fn: async () => { await patch('/messages', { ids: [id], deleted: false }); ctx.changed(); hooks.onRestore?.(); } });
+    }
+    ctx.changed(); hooks.onGone?.(id);
+  };
+
+  const actions = h('div', { class: 'actions' },
+    hooks.onBack && iconBtn('back', 'Listeye dön', hooks.onBack, 'only-narrow'),
+    m.draft ? btn('Düzenle', () => ctx.compose({ draft: m }), 'small primary', 'pen') : [
+      btn('Yanıtla', () => ctx.compose({ reply: m }), 'small', 'reply'),
+      btn('Tümünü yanıtla', () => ctx.compose({ reply: m, all: true }), 'small', 'replyall'),
+      btn('İlet', () => ctx.compose({ forward: m }), 'small', 'forward'),
+    ],
+    m.deleted ? btn('Geri yükle', async () => { await patch('/messages', { ids: [id], deleted: false }); ctx.changed(); hooks.onGone?.(id); }, 'small') : null,
+    h('span', { class: 'grow' }), star,
+    iconBtn('more', 'Diğer işlemler', e => menu(e.currentTarget, [
+      { label: 'Klasöre taşı', icon: 'move', fn: () => moveMessages([id], ctx).catch(fail) },
+      { label: 'Takvime ekle', icon: 'calendar', fn: () => ctx.eventDialog({ title: m.subject || 'İleti', message_id: id }) },
+      { label: 'Okunmadı olarak işaretle', icon: 'eye', fn: async () => { await patch('/messages', { ids: [id], seen: false }); m.seen = 0; hooks.onChange?.(m); ctx.changed(); } },
+      !m.contact && m.from_addr && { label: 'Göndereni rehbere ekle', icon: 'user', fn: () => ctx.contactDialog({ name: m.from_name || m.from_addr, emails: [m.from_addr] }) },
+      'sep',
+      { label: m.deleted || m.draft ? 'Kalıcı olarak sil' : 'Sil', icon: 'trash', danger: true, fn: () => remove().catch(fail) },
+    ])),
+    iconBtn('trash', 'Sil', () => remove().catch(fail)));
+
+  const meta = h('div', { class: 'reader-meta' },
+    h('div', { class: 'from' }, h('b', {}, m.from_name || m.from_addr || '(gönderen yok)'), m.from_name ? ` <${m.from_addr}>` : '',
+      m.contact && h('span', { class: 'chip', style: 'margin-left:8px', onclick: () => ctx.go('contacts', { contact: m.contact.id }) }, icon('user'), m.contact.name)),
+    m.to.length ? h('div', { class: 'line' }, 'Kime: ' + m.to.map(person).join(', ')) : null,
+    m.cc.length ? h('div', { class: 'line' }, 'Bilgi: ' + m.cc.map(person).join(', ')) : null,
+    m.bcc.length ? h('div', { class: 'line' }, 'Gizli: ' + m.bcc.map(person).join(', ')) : null,
+    h('div', { class: 'line' }, fmtFull(m.date)));
+
+  const atts = m.attachments.length ? h('div', { class: 'atts' }, m.attachments.map(a => h('span', { class: 'att' },
+    icon('file'), h('a', { class: 'name', href: `/api/attachments/${a.id}/download`, title: a.filename }, a.filename), h('span', { class: 'size' }, fmtSize(a.size)),
+    iconBtn('move', 'Dosya klasörüne taşı', () => moveFiles([a.id], ctx).catch(fail))))) : null;
+  const evs = m.events.length ? h('div', { class: 'atts' }, m.events.map(e => h('span', { class: 'chip', onclick: () => ctx.go('calendar', { date: e.start }) },
+    icon('calendar'), `${e.title} — ${fmtFull(e.start)}`))) : null;
+
+  box.replaceChildren(h('div', { class: 'reader-head' }, actions, h('h1', {}, m.subject || '(konu yok)'), meta, atts, evs), ...(banner ? [banner] : []), frame);
+}
+
+/** Bir iletiyi pencere içinde açar (dosyalar, takvim, arama görünümlerinden). */
+export function openMessage(id, ctx) {
+  const box = h('div', { class: 'reader' });
+  const m = modal({ title: 'İleti', body: box, wide: true, flush: true });
+  renderReader(box, id, ctx, { onGone: () => m.close() });
+}
+
+export function mailPane(ctx) {
+  const st = { filter: {}, title: '', quick: 'all', from: '', to: '', items: [], total: 0, unread: 0, sel: new Set(), openId: null, loading: false, header: null };
+  const titleEl = h('h2', {}), countEl = h('span', { class: 'n' });
+  const chips = h('div', { class: 'chips' });
+  const dateFrom = h('input', { type: 'date', title: 'Başlangıç tarihi', onchange: () => { st.from = dateFrom.value; reload(); } });
+  const dateTo = h('input', { type: 'date', title: 'Bitiş tarihi', onchange: () => { st.to = dateTo.value; reload(); } });
+  const dates = h('div', { class: 'dates', hidden: true }, dateFrom, '–', dateTo, iconBtn('close', 'Tarih süzgecini kaldır', () => { dateFrom.value = dateTo.value = st.from = st.to = ''; reload(); }));
+  const bulk = h('div', { class: 'bulk', hidden: true });
+  const rows = h('div', { class: 'rows' });
+  const selectAll = h('input', { type: 'checkbox', title: 'Tümünü seç', onchange: () => { st.sel = new Set(selectAll.checked ? st.items.map(m => m.id) : []); drawRows(); drawBulk(); } });
+  const headerSlot = h('div', {});
+  const listEl = h('div', { class: 'list' }, headerSlot,
+    h('div', { class: 'list-head' },
+      h('div', { class: 'list-title' }, iconBtn('menu', 'Klasörler', () => ctx.pane('tree'), 'only-narrow'), selectAll, titleEl, countEl,
+        iconBtn('calendar', 'Tarihe göre süz', () => { dates.hidden = !dates.hidden; }), iconBtn('refresh', 'Yenile', () => { ctx.syncAll(); reload(); })),
+      chips, dates, bulk),
+    rows);
+  const readerEl = h('div', { class: 'reader' });
+  const el = h('div', { class: 'mail' }, listEl, readerEl);
+
+  const blank = () => readerEl.replaceChildren(h('div', { class: 'empty' }, icon('mail'), 'Okumak için bir ileti seçin'));
+
+  function drawChips() {
+    chips.replaceChildren(...QUICK.map(([k, label]) => h('button', { type: 'button', class: 'chip' + (st.quick === k ? ' on' : ''), onclick: () => { st.quick = k; drawChips(); reload(); } }, label)));
+  }
+
+  function drawBulk() {
+    const ids = [...st.sel];
+    bulk.hidden = !ids.length;
+    if (!ids.length) return;
+    const act = (body, after) => async () => { try { await patch('/messages', { ids, ...body }); ctx.changed(); await reload(true); after?.(); } catch (e) { fail(e); } };
+    bulk.replaceChildren(h('span', { class: 'muted' }, `${ids.length} seçili`),
+      btn('Okundu', act({ seen: true }), 'small'), btn('Okunmadı', act({ seen: false }), 'small'),
+      btn('Taşı', async () => { try { if (await moveMessages(ids, ctx)) reload(true); } catch (e) { fail(e); } }, 'small', 'move'),
+      st.filter.box === 'trash'
+        ? [btn('Geri yükle', act({ deleted: false }), 'small'), btn('Kalıcı sil', async () => {
+          if (await confirmBox('Kalıcı olarak sil', `${ids.length} ileti kalıcı olarak silinsin mi?`, 'Kalıcı sil', true)) { await post('/messages/purge', { ids }); ctx.changed(); reload(true); }
+        }, 'small danger', 'trash')]
+        : btn('Sil', act({ deleted: true }, () => toast(`${ids.length} ileti çöp kutusuna taşındı`)), 'small danger', 'trash'));
+  }
+
+  function rowEl(m) {
+    const check = h('input', { type: 'checkbox', checked: st.sel.has(m.id), onclick: e => e.stopPropagation(), onchange: () => { check.checked ? st.sel.add(m.id) : st.sel.delete(m.id); drawBulk(); } });
+    const star = iconBtn('star', 'Yıldızla', async e => {
+      e.stopPropagation();
+      try { await patch('/messages', { ids: [m.id], flagged: !m.flagged }); m.flagged = m.flagged ? 0 : 1; star.classList.toggle('on', !!m.flagged); ctx.changed(); } catch (err) { fail(err); }
+    }, 'star' + (m.flagged ? ' on' : ''));
+    const who = m.outgoing || m.draft ? 'Kime: ' + (m.to.map(t => t[0] || t[1]).join(', ') || '—') : (m.from_name || m.from_addr || '(gönderen yok)');
+    const row = h('div', { class: 'row' + (m.seen ? '' : ' unread') + (m.id === st.openId ? ' on' : ''), draggable: true, dataset: { id: m.id } },
+      check, star, h('span', { class: 'who' }, who),
+      h('span', { class: 'when' }, m.has_att ? icon('clip') : null, fmtDate(m.date)),
+      h('span', { class: 'subj' }, (m.draft ? '[Taslak] ' : '') + (m.subject || '(konu yok)')),
+      h('span', { class: 'snip' }, m.snippet));
+    row.addEventListener('click', () => open(m.id));
+    row.addEventListener('dragstart', e => drag.set(e, 'msg', st.sel.has(m.id) ? [...st.sel] : [m.id]));
+    return row;
+  }
+
+  function drawRows() {
+    countEl.textContent = st.total ? `${st.total} ileti` + (st.unread ? `, ${st.unread} okunmamış` : '') : '';
+    if (!st.items.length) {
+      rows.replaceChildren(h('div', { class: 'empty' }, st.loading ? h('span', { class: 'spin' }) : [icon('inbox'), st.emptyText || 'Burada ileti yok']));
+      return;
+    }
+    rows.replaceChildren(...st.items.map(rowEl));
+    if (st.items.length < st.total) rows.append(h('div', { class: 'more-row' }, btn('Daha fazla göster', () => fetchPage(false), 'small')));
+  }
+
+  const dayStart = s => Math.floor(new Date(s + 'T00:00:00').getTime() / 1000);
+  async function fetchPage(reset) {
+    if (st.loading) return;
+    st.loading = true;
+    if (reset) { st.items = []; drawRows(); }
+    try {
+      const r = await get('/messages', {
+        ...st.filter, unread: st.quick === 'unread', flagged: st.quick === 'flagged', att: st.quick === 'att',
+        date_from: st.from ? dayStart(st.from) : null, date_to: st.to ? dayStart(st.to) + 86400 : null, limit: 50, offset: reset ? 0 : st.items.length,
+      });
+      st.items = reset ? r.messages : st.items.concat(r.messages);
+      st.total = r.total; st.unread = r.unread;
+    } catch (e) { fail(e); } finally { st.loading = false; drawRows(); }
+  }
+
+  async function reload(keepOpen = false) {
+    st.sel.clear(); selectAll.checked = false; drawBulk();
+    await fetchPage(true);
+    if (!keepOpen || !st.items.some(m => m.id === st.openId)) { st.openId = null; blank(); if (!keepOpen) ctx.pane('list'); }
+  }
+
+  function open(id) {
+    st.openId = id;
+    rows.querySelectorAll('.row').forEach(r => r.classList.toggle('on', Number(r.dataset.id) === id));
+    ctx.pane('reader');
+    renderReader(readerEl, id, ctx, {
+      onBack: () => ctx.pane('list'),
+      onChange: m => { const it = st.items.find(x => x.id === m.id); if (it) { it.seen = m.seen; it.flagged = m.flagged; drawRows(); } },
+      onGone: gone => { st.items = st.items.filter(x => x.id !== gone); st.total = Math.max(0, st.total - 1); st.openId = null; drawRows(); blank(); ctx.pane('list'); },
+      onRestore: () => reload(true),
+    });
+  }
+
+  return {
+    el,
+    /** filter: sunucu süzgeci ({account, rfolder, folder, contact, addr, box, q}); header: listenin üstüne konacak öğe */
+    load(filter, title, opts = {}) {
+      st.filter = filter; st.title = title; st.emptyText = opts.empty; st.quick = 'all';
+      titleEl.textContent = title;
+      headerSlot.replaceChildren(...(opts.header ? [opts.header] : []));
+      drawChips();
+      return reload();
+    },
+    reload: () => reload(true),
+    open,
+  };
+}

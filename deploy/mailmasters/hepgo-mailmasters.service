@@ -1,0 +1,30 @@
+[Unit]
+Description=Mail Masters (mailmasters.app) — Unix soketi, Cloudflare tüneli önünde
+After=network.target hepgo-sshmasters.service
+
+[Service]
+User=hepgo
+Group=hepgo
+# Kurulum kökü deploy.sh ile /opt/hepgo/mailmasters (root:root, hepgo yalnız okur); .env 640 root:hepgo, yayında dokunulmaz
+WorkingDirectory=/opt/hepgo/mailmasters
+EnvironmentFile=-/opt/hepgo/mailmasters/.env
+Environment=MM_UDS=/run/hepgo/mailmasters.sock
+Environment=MM_DATA_DIR=/opt/hepgo/mailmasters-data
+RuntimeDirectory=hepgo
+RuntimeDirectoryPreserve=yes
+ExecStart=/opt/hepgo/mailmasters/run-mailmasters.sh
+Restart=always
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=20
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/hepgo/mailmasters-data /run/hepgo
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+MemoryMax=1500M
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target

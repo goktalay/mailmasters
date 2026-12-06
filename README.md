@@ -1,0 +1,45 @@
+# Mail Masters
+
+Tüm e-posta hesaplarınızı tek yerde toplayan web uygulaması — [mailmasters.app](https://mailmasters.app).
+Mastertool ailesinin bir üyesidir; üyelik ve giriş [mastertool.download](https://mastertool.download) hesabıyla yapılır.
+
+## Özellikler
+
+- **Her sağlayıcı**: Gmail, Outlook, Yahoo, iCloud, Yandex ve IMAP/SMTP destekleyen tüm sunucular
+- **İçe aktarma sihirbazı**: hesap eklenince tüm klasörler ve iletiler indirilir, sonrasında kendiliğinden eşitlenir
+- **Hesaplar görünümü**: her adresin altında sağlayıcıdaki klasörler ağaç şeklinde
+- **Klasörler görünümü**: sağlayıcıdan bağımsız, iç içe kendi klasörleriniz; iletiler taşınabilir
+- **Kişiler görünümü**: rehber, gruplar, birden çok adresi tek kişiye bağlama, iletileri kişiye göre görme
+- **Dosyalar görünümü**: tüm ekler tek listede, kendi dosya klasörlerinize taşınabilir
+- **Takvim**: gün / hafta / ay / yıl; iletiyi takvime koyma ve uyarı kurma
+- **Arama**: iletiler, kişiler, dosyalar ve takvimde tek kutudan arama (Türkçe harf duyarsız)
+- Okunmuş/okunmamış, yıldız, ekli ve tarih süzgeçleri; ileti yazma, yanıtlama, iletme, taslak, imza
+- Koyu/açık tema, telefon düzeni
+
+## Mimari
+
+- Python 3.12, FastAPI + uvicorn; arayüz derlemesiz ES modülleri (`static/`)
+- Her kullanıcının verisi kendi SQLite dosyasında (`MM_DATA_DIR/users/<id>/mail.db`, FTS5 arama)
+- Posta parolaları şifreli saklanır; ileti gövdeleri yalıtılmış çerçevede gösterilir, uzak görseller isteğe bağlıdır
+- Silme işlemleri yalnız Mail Masters'ta geçerlidir; sağlayıcıdaki asıl iletilere dokunulmaz
+
+## Geliştirme
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python -m unittest discover -s tests -t . -v
+```
+
+Yerelde denemek için (sahte posta sunucusu: `demo@ornek.test` / `demo`, IMAP 1143, SMTP 1025):
+
+```bash
+.venv/bin/python -m tests.fakemail &
+MM_DEV_LOGIN=1 MM_ALLOW_PRIVATE_HOSTS=1 MM_COOKIE_SECURE=0 ./run-mailmasters.sh
+```
+
+## Yayın
+
+`v1.2.3` biçiminde etiket gönderilince `release.yml` testleri çalıştırır, paketi oluşturur ve
+mastertool.download'a yükler (depo secret'ı: `MAILMASTERS_RELEASE_KEY`). Sunucu yeni paketi görünce
+`deploy/mailmasters/deploy.sh` ile kendiliğinden yayımlar; sağlık denetimi geçmezse önceki sürüme döner.
+İlk kurulum: `deploy/mailmasters/install.sh`.
