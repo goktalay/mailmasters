@@ -5,12 +5,13 @@ import { calendarView } from './calendar.js';
 import { compose } from './compose.js';
 import { openMessage } from './mailpane.js';
 import { $, fail, h, icon, menu, store, toast } from './ui.js';
+import { aiView } from './ai.js';
 import { accountsView, contactsView, filesView, foldersView, searchView } from './views.js';
 import { contactDialog, eventDialog } from './wizard.js';
 
 const VIEWS = [
   ['accounts', 'Hesaplar', 'mail', accountsView], ['folders', 'Klasörler', 'folder', foldersView], ['contacts', 'Kişiler', 'users', contactsView],
-  ['files', 'Dosyalar', 'file', filesView], ['calendar', 'Takvim', 'calendar', calendarView], ['search', 'Arama', 'search', searchView],
+  ['files', 'Dosyalar', 'file', filesView], ['calendar', 'Takvim', 'calendar', calendarView], ['search', 'Arama', 'search', searchView], ['ai', 'AI', 'spark', aiView],
 ];
 const app = $('#app');
 let user = null, view = null, viewName = '', accountsCache = null, changeTimer = 0, changeFull = false, pollTimer = 0;
@@ -77,7 +78,7 @@ async function drawSync(jobs) {
     return h('div', { class: 'job' },
       h('div', { class: 'head' }, h('span', { class: 'who' }, accounts.find(a => String(a.id) === id)?.email || 'İletiler indiriliyor'), h('span', { class: 'pct' }, j.total ? `%${pct}` : '')),
       h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': pct }, fill),
-      h('div', { class: 'sub' }, j.total ? `${nf.format(j.done)} / ${nf.format(j.total)} ileti${j.folder ? ' · ' + j.folder : ''}` : 'Klasörler taranıyor…'));
+      h('div', { class: 'sub' }, j.total ? `${nf.format(j.done)} / ${nf.format(j.total)} ileti${j.folder ? ' · ' + j.folder : ''}` : `Klasörler taranıyor…${j.scan_total ? ` ${j.scan_done} / ${j.scan_total}` : ''}`));
   }));
   bar.hidden = false;
 }

@@ -27,3 +27,7 @@ MAX_MESSAGE_BYTES = 50 * 1024 * 1024
 MAX_SEND_BYTES = 25 * 1024 * 1024
 MAX_BODY_CHARS = 2_000_000
 NET_TIMEOUT_S = 30
+
+# AI (Claude): sunucu anahtarı yoksa her kullanıcı kendi Anthropic API anahtarını AI ayarlarından girer
+AI_KEY = os.environ.get('MM_ANTHROPIC_API_KEY', '').strip()
+AI_MODEL = os.environ.get('MM_AI_MODEL', 'claude-opus-5-5').strip()

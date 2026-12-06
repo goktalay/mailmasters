@@ -2,7 +2,7 @@
 import { get, patch, post, del } from './api.js';
 import { mailPane, moveFiles, moveMessages } from './mailpane.js';
 import { folderMenu, nest, pickFolder, renderTree } from './tree.js';
-import { openPreview } from './preview.js';
+import { openPreview, renderPreview } from './preview.js';
 import { $, ask, btn, confirmBox, drag, fail, fmtDate, fmtSize, h, icon, iconBtn, menu, sortBtn, sortRows, sortTh, store, toast } from './ui.js';
 import { accountSettings, accountWizard, jobError, ROLE } from './wizard.js';
 
@@ -252,6 +252,24 @@ export function filesView(ctx) {
   const tree = $('#tree'), content = $('#content');
   const st = { key: 'all', folder: null, title: 'Tüm dosyalar', type: '', q: '', sel: new Set(), files: [], total: 0, sort: store.get('sort.files', { key: 'date', dir: 'desc' }) };
   const body = h('div', { class: 'page-body' }), chips = h('div', { class: 'chips' }), bulk = h('span', {}), titleEl = h('h2', {});
+  // Sağ panel: seçilen dosyanın ön izlemesi. Dar ekranda panel yerine pencere açılır.
+  const stage = h('div', { class: 'preview-stage' }), sideName = h('b', { class: 'grow' }), sideSize = h('span', { class: 'muted' });
+  const sideOpen = btn('İletiyi aç', () => ctx.openMessage(st.cur.message_id), 'small', 'mail'), sideDown = h('a', { class: 'icon-btn', title: 'İndir', 'aria-label': 'İndir' }, icon('download'));
+  const side = h('aside', { class: 'files-side', hidden: true },
+    h('div', { class: 'preview-bar' }, sideName, sideSize, sideOpen,
+      btn('Ayrı aç', () => { const set = previewSet(st.cur); openPreview(set, set.indexOf(st.cur), ctx); }, 'small', 'expand'), sideDown,
+      iconBtn('close', 'Ön izlemeyi kapat', () => closeSide())),
+    stage);
+  const previewSet = f => (st.sel.has(f.id) && st.sel.size > 1 ? st.files.filter(x => st.sel.has(x.id)) : st.files);
+  const mark = () => body.querySelectorAll('tr[data-id]').forEach(tr => tr.classList.toggle('on', !!st.cur && Number(tr.dataset.id) === st.cur.id));
+  function closeSide() { st.cur = null; side.hidden = true; stage.replaceChildren(); mark(); }
+  function view(f) {
+    if (matchMedia('(max-width: 1000px)').matches) { const set = previewSet(f); openPreview(set, set.indexOf(f), ctx); return; }
+    st.cur = f; side.hidden = false;
+    sideName.textContent = f.filename || 'dosya'; sideName.title = f.filename || ''; sideSize.textContent = fmtSize(f.size);
+    sideDown.href = `/api/attachments/${f.id}/download`;
+    renderPreview(stage, f); mark();
+  }
   const q = h('input', { type: 'search', placeholder: 'Dosya adı ara', oninput: () => { clearTimeout(q.t); q.t = setTimeout(() => { st.q = q.value; load(); }, 250); } });
 
   function drawChips() {
@@ -266,17 +284,17 @@ export function filesView(ctx) {
       st.files = more ? st.files.concat(r.files) : r.files; st.total = r.total;
     } catch (e) { fail(e); return; }
     if (!more) st.sel.clear();
+    if (st.cur && !(st.cur = st.files.find(x => x.id === st.cur.id))) closeSide();
     drawBulk();
     titleEl.textContent = `${st.title} (${st.total})`;
     if (!st.files.length) { body.replaceChildren(h('div', { class: 'empty' }, icon('file'), 'Burada dosya yok')); return; }
     const resort = () => { store.set('sort.files', st.sort); load(); };
     const th = (label, key, desc, cls) => sortTh(label, key, st.sort, desc, resort, cls);
-    const view = f => { const set = st.sel.has(f.id) && st.sel.size > 1 ? st.files.filter(x => st.sel.has(x.id)) : st.files; openPreview(set, set.indexOf(f), ctx); };
     body.replaceChildren(h('table', { class: 'grid' },
       h('thead', {}, h('tr', {}, h('th', {}), th('Dosya', 'name', false), th('Boyut', 'size', true), th('Gönderen', 'from', false, 'sub'), th('İleti', 'subject', false, 'sub'), th('Tarih', 'date', true), h('th', {}))),
       h('tbody', {}, st.files.map(f => {
         const check = h('input', { type: 'checkbox', checked: st.sel.has(f.id), onchange: () => { check.checked ? st.sel.add(f.id) : st.sel.delete(f.id); drawBulk(); } });
-        const tr = h('tr', { class: 'click', draggable: true },
+        const tr = h('tr', { class: 'click' + (st.cur?.id === f.id ? ' on' : ''), draggable: true, dataset: { id: f.id } },
           h('td', {}, check), h('td', { class: 'name' }, h('a', { href: `/api/attachments/${f.id}/download`, title: `${f.filename} — ön izle`, onclick: e => { e.preventDefault(); view(f); } }, f.filename)),
           h('td', { style: 'white-space:nowrap' }, fmtSize(f.size)), h('td', { class: 'sub' }, f.from_name || f.from_addr),
           h('td', { class: 'sub' }, h('a', { href: '#', onclick: e => { e.preventDefault(); ctx.openMessage(f.message_id); } }, f.subject || '(konu yok)')),
@@ -315,7 +333,7 @@ export function filesView(ctx) {
   return {
     async mount() {
       content.replaceChildren(h('div', { class: 'page' },
-        h('div', { class: 'page-head' }, iconBtn('menu', 'Klasörler', () => ctx.pane('tree'), 'only-narrow'), titleEl, bulk, q), h('div', { class: 'page-head' }, chips), body));
+        h('div', { class: 'page-head' }, iconBtn('menu', 'Klasörler', () => ctx.pane('tree'), 'only-narrow'), titleEl, bulk, q), h('div', { class: 'page-head' }, chips), h('div', { class: 'files-split' }, body, side)));
       drawChips();
       await refreshTree();
       await load();

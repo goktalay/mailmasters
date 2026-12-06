@@ -15,6 +15,9 @@ Mastertool ailesinin bir üyesidir; üyelik ve giriş [mastertool.download](http
 - **Arama**: iletiler, kişiler, dosyalar ve takvimde tek kutudan arama (Türkçe harf duyarsız)
 - Okunmuş/okunmamış, yıldız, ekli ve tarih süzgeçleri; ileti yazma, yanıtlama, iletme, taslak, imza
 - Koyu/açık tema, telefon düzeni
+- **AI**: tüm iletiler hakkında düz dille soru sorulur; Claude iletilerde arar, okur ve kaynak göstererek yanıtlar (`app/ai.py`).
+  Kullanıcı açmadan çalışmaz, yalnız okur, sohbetler diske yazılmaz. Anahtar: sunucuda `MM_ANTHROPIC_API_KEY` (herkes için)
+  ya da her kullanıcının AI ayarlarından girdiği kendi Anthropic API anahtarı; model `MM_AI_MODEL` (varsayılan `claude-opus-5-5`).
 
 ## Mimari
 

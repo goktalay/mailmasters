@@ -282,3 +282,40 @@ table.grid td.sub { color: var(--muted); max-width: 260px; overflow: hidden; tex
 .preview-stage pre { align-self: stretch; flex: 1; margin: 0; padding: 14px 16px; overflow: auto; font: 12.5px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
 .preview-note { align-self: stretch; padding: 8px 14px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); }
 table.grid tr.click { cursor: pointer; }
+
+/* ---- AI ---- */
+.page.ai { max-width: 900px; width: 100%; margin: 0 auto; }
+.ai-log { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.ai-msg { max-width: 100%; line-height: 1.55; overflow-wrap: anywhere; }
+.ai-msg.me { align-self: flex-end; max-width: 80%; background: var(--sel); border-radius: 14px 14px 4px 14px; padding: 8px 12px; white-space: pre-wrap; }
+.ai-msg.bot .body { white-space: pre-wrap; }
+.ai-status { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; margin-top: 6px; }
+.ai-err { color: var(--bad); font-size: 13px; margin-top: 6px; }
+.ai-note { color: var(--muted); font-size: 12px; margin-top: 6px; }
+.cite { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; margin: 0 2px; border: 0; border-radius: 999px; background: var(--acc2); color: #fff; font-size: 11px; font-weight: 700; cursor: pointer; vertical-align: 1px; }
+.ai-sources { display: grid; gap: 4px; margin-top: 10px; }
+.ai-sources .src { display: flex; align-items: center; gap: 8px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; cursor: pointer; font-size: 13px; min-width: 0; }
+.ai-sources .src:hover { background: var(--hover); }
+.ai-sources .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-sources .muted { white-space: nowrap; font-size: 12px; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+.ai-input { display: flex; gap: 8px; align-items: flex-end; padding: 10px 14px 14px; border-top: 1px solid var(--line); }
+.ai-input textarea { flex: 1; resize: none; font-size: 15px; border-radius: 14px; padding: 10px 14px; max-height: 160px; }
+.ai-input .icon-btn { width: 42px; height: 42px; border-radius: 999px; color: #fff; background: linear-gradient(135deg, var(--acc), var(--acc2)); }
+.ai-input .icon-btn:disabled { opacity: .5; }
+.ai-welcome { margin: auto; display: grid; gap: 10px; justify-items: center; text-align: center; color: var(--muted); max-width: 520px; }
+.ai-welcome .ic { width: 34px; height: 34px; color: var(--acc); }
+.ai-welcome h2 { color: var(--head); font-size: 18px; }
+.ai-samples { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+.ai-samples .chip { white-space: normal; text-align: left; }
+.ai-setup { flex: 1; overflow: auto; display: grid; place-items: center; padding: 20px; }
+.ai-setup .card { max-width: 520px; display: grid; gap: 12px; }
+.ai-setup h2 { display: flex; align-items: center; gap: 8px; font-size: 18px; }
+.ai-setup label { display: grid; gap: 6px; font-size: 13px; }
+
+/* ---- dosyalar: sağda ön izleme paneli ---- */
+.files-split { flex: 1; min-height: 0; display: flex; }
+.files-split .page-body { flex: 1 1 0; min-width: 0; }
+.files-side { flex: 0 0 46%; max-width: 760px; min-width: 320px; display: flex; flex-direction: column; border-left: 1px solid var(--line); min-height: 0; }
+.files-side[hidden] { display: none; }
+.files-side .preview-bar b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--head); }
+table.grid tr.on td { background: var(--sel); }

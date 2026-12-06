@@ -19,7 +19,26 @@ export function previewKind(f) {
   return MIME[mime] || EXT[ext] || (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml' || TEXT.has(ext) ? 'text' : null);
 }
 
-/** files: [{id, filename, mime, size, message_id?}]; index: ilk gösterilecek dosya */
+/** Dosyayı verilen alana çizer (pencere ve Dosyalar görünümündeki yan panel aynı işlevi kullanır). */
+export async function renderPreview(stage, f) {
+  const url = `/api/attachments/${f.id}/download`, kind = previewKind(f);
+  const none = text => h('div', { class: 'empty' }, icon('file'), text, h('a', { class: 'btn primary', href: url }, icon('download'), 'İndir'));
+  stage.dataset.file = f.id;
+  const current = () => stage.dataset.file === String(f.id);
+  if (kind === 'image') stage.replaceChildren(h('img', { src: url + '?inline=1', alt: f.filename || '' }));
+  else if (kind === 'pdf') stage.replaceChildren(h('iframe', { src: url + '?inline=1', title: f.filename || 'PDF' }));
+  else if (kind === 'audio') stage.replaceChildren(h('audio', { src: url + '?inline=1', controls: true }));
+  else if (kind === 'video') stage.replaceChildren(h('video', { src: url + '?inline=1', controls: true }));
+  else if (kind === 'text') {
+    stage.replaceChildren(h('div', { class: 'empty' }, h('span', { class: 'spin' })));
+    try {
+      const r = await get(`/attachments/${f.id}/text`);
+      if (current()) stage.replaceChildren(h('pre', {}, r.text), r.truncated ? h('div', { class: 'preview-note' }, 'Dosyanın yalnız başı gösteriliyor; tamamı için indirin.') : null);
+    } catch (e) { if (current()) stage.replaceChildren(none(e.message)); }
+  } else stage.replaceChildren(none('Bu dosya türü tarayıcıda ön izlenemiyor.'));
+}
+
+/** Ayrı pencerede ön izleme. files: [{id, filename, mime, size, message_id?}]; index: ilk gösterilecek dosya */
 export function openPreview(files, index, ctx) {
   let i = Math.max(0, index);
   const stage = h('div', { class: 'preview-stage' });
@@ -38,31 +57,18 @@ export function openPreview(files, index, ctx) {
   m.box.classList.add('preview');
   document.addEventListener('keydown', onKey);
 
-  const none = text => h('div', { class: 'empty' }, icon('file'), text, h('a', { class: 'btn primary', href: down.href }, icon('download'), 'İndir'));
-
-  async function show(n) {
+  function show(n) {
     if (n < 0 || n >= files.length) return;
     i = n;
-    const f = files[i], url = `/api/attachments/${f.id}/download`, kind = previewKind(f);
+    const f = files[i];
     m.setTitle(f.filename || 'dosya');
     pos.textContent = `${i + 1} / ${files.length}`;
     pos.hidden = prev.hidden = next.hidden = files.length < 2;
     prev.disabled = i === 0; next.disabled = i === files.length - 1;
     size.textContent = fmtSize(f.size);
     open.hidden = !f.message_id;
-    down.href = url;
-    if (kind === 'image') stage.replaceChildren(h('img', { src: url + '?inline=1', alt: f.filename || '' }));
-    else if (kind === 'pdf') stage.replaceChildren(h('iframe', { src: url + '?inline=1', title: f.filename || 'PDF' }));
-    else if (kind === 'audio') stage.replaceChildren(h('audio', { src: url + '?inline=1', controls: true }));
-    else if (kind === 'video') stage.replaceChildren(h('video', { src: url + '?inline=1', controls: true }));
-    else if (kind === 'text') {
-      stage.replaceChildren(h('div', { class: 'empty' }, h('span', { class: 'spin' })));
-      try {
-        const r = await get(`/attachments/${f.id}/text`);
-        if (files[i] !== f) return;
-        stage.replaceChildren(h('pre', {}, r.text), r.truncated ? h('div', { class: 'preview-note' }, 'Dosyanın yalnız başı gösteriliyor; tamamı için indirin.') : null);
-      } catch (e) { if (files[i] === f) stage.replaceChildren(none(e.message)); }
-    } else stage.replaceChildren(none('Bu dosya türü tarayıcıda ön izlenemiyor.'));
+    down.href = `/api/attachments/${f.id}/download`;
+    renderPreview(stage, f);
   }
   show(i);
 }

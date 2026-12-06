@@ -70,7 +70,8 @@ CREATE TABLE events(
 CREATE INDEX events_start ON events(start);
 CREATE VIRTUAL TABLE msg_fts USING fts5(subject, sender, recipients, body, files, tokenize='unicode61 remove_diacritics 2');
 """
-USER_VERSION = 1
+USER_MIGRATIONS = {2: 'CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value BLOB);'}     # sürüm → o sürüme getiren betik
+USER_VERSION = 2
 
 _init_lock = threading.Lock()
 _ready = set()
@@ -107,8 +108,13 @@ def user_db(user_id):
         with _init_lock:
             d.mkdir(parents=True, exist_ok=True)
             con = _connect(path)
-            if con.execute('PRAGMA user_version').fetchone()[0] < USER_VERSION:
+            have = con.execute('PRAGMA user_version').fetchone()[0]
+            if have < 1:
                 con.executescript(USER_SCHEMA)
+            for v in sorted(USER_MIGRATIONS):
+                if have < v:
+                    con.executescript(USER_MIGRATIONS[v])
+            if have < USER_VERSION:
                 con.execute(f'PRAGMA user_version={USER_VERSION}')
                 con.commit()
             con.close()

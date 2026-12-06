@@ -66,7 +66,9 @@ def run(user_id, account_id, job):
             con.commit()
             folders = con.execute('SELECT * FROM rfolders WHERE account_id=? AND selected=1 ORDER BY (role=?) DESC, path', (account_id, 'inbox')).fetchall()
             plan = []
-            for f in folders:
+            job['scan_total'] = len(folders)
+            for n, f in enumerate(folders):
+                job['scan_done'] = n
                 try:
                     st = imap.status(f['path'])
                     imap.select(f['path'])

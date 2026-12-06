@@ -10,7 +10,7 @@ os.environ.update(MM_DATA_DIR=_tmp, MM_DEV_LOGIN='1', MM_ALLOW_PRIVATE_HOSTS='1'
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import imapc, mailparse, security, store, sync  # noqa: E402
+from app import ai, imapc, mailparse, security, store, sync  # noqa: E402
 from app.main import app  # noqa: E402
 from tests import fakemail  # noqa: E402
 
@@ -234,6 +234,65 @@ class Flow(unittest.TestCase):
         addrs = col('/api/addresses', 'addr', 'email')
         self.assertEqual(addrs, sorted(addrs))
         self.assertEqual(col('/api/addresses', 'addr', 'email', dir='desc'), addrs[::-1])
+
+    def test_07c_ai(self):
+        from types import SimpleNamespace as NS
+        ask = lambda q, conv='t1': [json.loads(x) for x in self.c.post('/api/ai/ask', headers=H, json={'question': q, 'conv': conv, 'tz': 180}).text.splitlines()]  # noqa: E731
+        self.assertEqual(self.c.get('/api/ai').json(), {'key': None, 'enabled': False, 'model': 'claude-opus-5-5'})
+        self.assertEqual(self.c.post('/api/ai/ask', headers=H, json={'question': 'x', 'conv': 't1'}).status_code, 409)       # kapalıyken çalışmaz
+        self.assertEqual(self.c.put('/api/ai', headers=H, json={'key': 'parola123'}).status_code, 422)
+        st = self.c.put('/api/ai', headers=H, json={'key': 'sk-ant-test-0000', 'enabled': True}).json()
+        self.assertEqual((st['key'], st['enabled']), ('own', True))
+        seen = []
+
+        def fake(api_key, messages, on_text):                    # 1. tur: arama, 2. tur: okuma, 3. tur: yanıt
+            seen.append((api_key, json.loads(json.dumps(messages, default=lambda o: o.__dict__))))
+            last = messages[-1]['content']
+            if isinstance(last, str):
+                return NS(stop_reason='tool_use', content=[NS(type='tool_use', id='tu1', name='search_messages', input={'query': 'teklif', 'has_attachment': True})])
+            if last[0]['tool_use_id'] == 'tu1':
+                found = json.loads(last[0]['content'])
+                self.assertGreater(found['total_matches'], 0)
+                fake.mid = found['messages'][0]['id']
+                return NS(stop_reason='tool_use', content=[NS(type='tool_use', id='tu2', name='read_message', input={'id': fake.mid}),
+                                                           NS(type='tool_use', id='tu3', name='read_message', input={'id': 987654})])
+            self.assertIn('body', json.loads(last[0]['content']))
+            self.assertTrue(last[1]['is_error'])                  # olmayan ileti: hata modele döner, istek çökmez
+            for part in ('Teklif ', f'şu iletide [#{fake.mid}] ve uydurma [#987654].'):
+                on_text(part)
+            return NS(stop_reason='end_turn', content=[NS(type='text', text='...')])
+        real, ai.call_model = ai.call_model, fake
+        try:
+            ev = ask('teklif dosyası hangi iletideydi?')
+            self.assertEqual([e['type'] for e in ev], ['status', 'status', 'status', 'text', 'text', 'done'])
+            self.assertEqual([x['id'] for x in ev[-1]['sources']], [fake.mid])         # yalnız gerçekten var olan iletiler kaynak olur
+            self.assertEqual(seen[0][0], 'sk-ant-test-0000')
+            self.assertIn('teklif dosyası', seen[0][1][0]['content'])
+            n = len(seen)
+            ask('peki tarihi?')
+            self.assertEqual(len(seen[n][1]), 7)                                       # önceki tur aynen geçmişte: soru, 2 araç turu, yanıt, yeni soru
+
+            def boom(api_key, messages, on_text):
+                raise ai.anthropic.APIConnectionError(request=None)
+            ai.call_model = boom
+            ev = ask('hata?', 't2')
+            self.assertEqual(ev[-1]['type'], 'error')
+            self.assertEqual(ai._convs[(self.uid(), 't2')]['messages'], [])            # yarım tur geçmişe yazılmaz
+        finally:
+            ai.call_model = real
+        other = TestClient(app)
+        other.post('/api/session/dev', headers=H, json={'email': 'baska@ornek.test'})
+        self.assertEqual(other.get('/api/ai').json()['key'], None)                     # anahtar kullanıcıya özeldir
+        self.assertEqual(self.c.put('/api/ai', headers=H, json={'enabled': False, 'key': ''}).json()['key'], None)
+        self.assertFalse(any(k[0] == self.uid() for k in ai._convs))
+
+    def uid(self):
+        from app import db
+        con = db.central()
+        try:
+            return con.execute('SELECT id FROM users WHERE email=?', (self.c.get('/api/me').json()['user']['email'],)).fetchone()['id']
+        finally:
+            con.close()
 
     def test_08_calendar(self):
         m = self.c.get('/api/messages', params={'limit': 1}).json()['messages'][0]

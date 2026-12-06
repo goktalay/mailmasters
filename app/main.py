@@ -9,7 +9,7 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import api, config, sync
+from . import ai, api, config, sync
 from . import db as dbm
 from .errors import Err
 
@@ -131,6 +131,7 @@ def session_close(request: Request):
 
 
 app.include_router(api.router)
+app.include_router(ai.router)
 
 
 @app.api_route('/api/{rest:path}', methods=['GET', 'POST', 'PATCH', 'PUT', 'DELETE'])
