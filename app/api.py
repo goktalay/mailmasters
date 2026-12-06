@@ -11,7 +11,7 @@ from urllib.parse import quote as urlquote
 from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
 
-from . import config, geo, preview, providers, security, smtpc, status, store, sync
+from . import agenda, config, geo, preview, providers, security, smtpc, status, store, sync
 from . import db as dbm
 from .errors import Err
 from .imapc import Imap, ImapError
@@ -835,12 +835,27 @@ def _event_fields(body, partial=False):
 
 @router.get('/events')
 def events(start: int = 0, end: int = 2 ** 40, q: str = '', c: Ctx = Depends(ctx)):
-    w, a = 'e.start<? AND e.end>=?', [end, start]
+    w, a = 'e.start<? AND e.end>=? AND NOT (e.auto=1 AND COALESCE(m.deleted,0)=1)', [end, start]
     if q.strip():
         w += ' AND e.title LIKE ?'
         a.append('%' + q.strip().replace('%', '') + '%')
     rows = c.con.execute(f'SELECT e.*, m.subject msg_subject FROM events e LEFT JOIN messages m ON m.id=e.message_id WHERE {w} ORDER BY e.start LIMIT 2000', a)
     return {'events': [dict(r) for r in rows]}
+
+
+@router.get('/agenda')
+def agenda_state(c: Ctx = Depends(ctx)):
+    """İletilerden kendiliğinden bulunan takvim önerilerinin durumu."""
+    return {'pending': agenda.pending(c.con), 'job': agenda.job_state(c.uid), 'counts': agenda.counts(c.con)}
+
+
+@router.post('/agenda/scan')
+def agenda_scan(body: dict = Body(default={}), c: Ctx = Depends(ctx)):
+    """Taranmamış iletileri tarar; reset ile önceki öneriler silinip baştan taranır. tz: tarayıcının saat dilimi."""
+    if body.get('tz') and agenda.set_zone(c.con, body['tz']):
+        c.con.commit()
+    agenda.start(c.uid, reset=bool(body.get('reset')))
+    return {'job': agenda.job_state(c.uid)}
 
 
 @router.get('/events/due')
@@ -867,6 +882,8 @@ def event_edit(event_id: int, body: dict = Body(...), c: Ctx = Depends(ctx)):
     f = _event_fields(body, partial=True)
     for k, v in f.items():
         c.con.execute(f'UPDATE events SET {k}=? WHERE id=?', (v, event_id))
+    if f:
+        c.con.execute('UPDATE events SET auto=0 WHERE id=?', (event_id,))        # kullanıcı düzenledi: artık onaylanmış etkinlik
     c.con.commit()
     return {'ok': True}
 

@@ -452,9 +452,57 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.c.get('/api/events/due').json()['events'], [])
         self.assertEqual(self.c.get(f'/api/messages/{m["id"]}').json()['events'][0]['title'], 'Sunum provası')
 
+    def test_08b_agenda(self):
+        """Randevu, söz ve ödeme tarihleri iletilerden kendiliğinden takvime yerleşir."""
+        fakemail.seed_agenda(self.world)
+        self.resync()
+        now = int(time.time())
+        ev = [e for e in self.c.get('/api/events', params={'start': now, 'end': now + 30 * 86400}).json()['events'] if e['auto']]
+        got = sorted((e['kind'], e['title'], e['all_day']) for e in ev)
+        self.assertEqual(got, sorted([
+            ('meeting', 'Randevu: Proje toplantısı', 0), ('meeting', 'Randevu: Ürün tanıtımı', 0), ('payment', 'Ödeme 12.450,00 TL: Fatura 9001', 1),
+            ('payment', 'Alacak 3.200 USD: Fatura 77', 1), ('promise', 'Söz (Ayşe Yılmaz): Haftalık rapor', 1), ('promise', 'Verdiğiniz söz: Teklif hakkında', 1)]))
+        meet = next(e for e in ev if e['title'] == 'Randevu: Proje toplantısı')
+        self.assertEqual(time.strftime('%H:%M', time.gmtime(meet['start'] + 3 * 3600)), '14:30')         # İstanbul saatiyle
+        self.assertIn('saat 14:30', meet['note'])
+        self.assertTrue(meet['message_id'])
+        state = self.c.get('/api/agenda').json()
+        self.assertEqual((state['pending'], state['counts']), (0, {'meeting': 2, 'payment': 2, 'promise': 2}))
+        # düzenlenen etkinlik onaylanmış sayılır ve yeniden taramada korunur; silinen öneri taranmış iletiden geri gelmez
+        self.c.patch(f'/api/events/{meet["id"]}', headers=H, json={'title': 'Proje toplantısı (onaylı)'})
+        gone = next(e for e in ev if e['kind'] == 'payment' and e['title'].startswith('Ödeme'))
+        self.c.delete(f'/api/events/{gone["id"]}', headers=H)
+        self.resync()
+        self.assertEqual(self.c.get('/api/agenda').json()['counts'], {'meeting': 1, 'payment': 1, 'promise': 2})
+        self.assertEqual(self.c.post('/api/agenda/scan', headers=H, json={'tz': 'Europe/Istanbul', 'reset': True}).status_code, 200)
+        self.assertTrue(wait(lambda: self.c.get('/api/agenda').json()['job']['state'] == 'done'))
+        titles = [e['title'] for e in self.c.get('/api/events', params={'start': now, 'end': now + 30 * 86400}).json()['events']]
+        self.assertIn('Proje toplantısı (onaylı)', titles)
+        self.assertNotIn('Randevu: Proje toplantısı', titles)                                           # aynı iletinin onaylısı varken yinelenmez
+        self.assertIn('Ödeme 12.450,00 TL: Fatura 9001', titles)                                         # baştan taramada geri gelir
+
+    def test_agenda_extractor(self):
+        import datetime as dt
+        from zoneinfo import ZoneInfo
+        from app import agenda
+        z = ZoneInfo('Europe/Istanbul')
+        when = int(dt.datetime(2026, 12, 1, 10, 0, tzinfo=z).timestamp())                                # salı
+        run = lambda s, t, **kw: [(e['kind'], dt.datetime.fromtimestamp(e['start'], z).strftime('%d.%m %H:%M'))   # noqa: E731
+                                  for e in agenda.extract(s, t, when, tz=z, **kw)]
+        self.assertEqual(run('Plan', "12 Aralık'ta toplantı yapalım, raporu da 10 Aralık'a kadar göndereceğim."), [('meeting', '12.12 00:00'), ('promise', '10.12 00:00')])
+        self.assertEqual(run('Re: Görüşme', 'Haftaya salı 10:00 uygun mu?\n\n> 5 Aralık 2026 toplantı'), [('meeting', '08.12 10:00')])
+        self.assertEqual(run('Teklif', 'Teklifi cuma gününe kadar göndereceğim.'), [('promise', '04.12 00:00')])
+        self.assertEqual(run('Meeting', "Let's meet on December 9 at 3 pm for the project meeting."), [('meeting', '09.12 15:00')])
+        self.assertEqual(run('Ekstre', 'Hesap kesim tarihi 05.12.2026, son ödeme tarihi 15.12.2026.', from_addr='noreply@banka.test'), [('payment', '15.12 00:00')])
+        for subject, text in [('Kampanya', "Büyük indirim 15 Aralık'a kadar! Toplantı odası fırsatları. Abonelikten çıkmak için tıklayın"),
+                              ('Bilgi', '12.03.2026 tarihli yazınız alındı. Sürüm 14.2.1 yayınlandı.'), ('Sipariş', 'Siparişiniz 3 Aralık tarihinde kargoya verildi.'),
+                              ('Toplantı', 'Geçen toplantı 20 Kasım 2026 günü yapılmıştı.')]:
+            self.assertEqual(run(subject, text), [], subject)
+
     def test_09_send_and_drafts(self):
         payload = {'account_id': self.acc, 'to': ['Ayşe Yılmaz <ayse@ornek.test>'], 'cc': [], 'bcc': ['gizli@ornek.test'],
                    'subject': 'Deneme gönderimi', 'html': '<p>Merhaba <b>dünya</b></p>'}
+        sent_before = len(self.world.boxes['Sent'].msgs)
         d = self.c.post('/api/drafts', headers=H, data={'payload': json.dumps(payload)}).json()['id']
         self.assertEqual(self.c.get('/api/messages', params={'box': 'drafts'}).json()['total'], 1)
         self.assertIn('<b>dünya</b>', self.c.get(f'/api/messages/{d}').json()['body_html'])
@@ -466,7 +514,7 @@ class Flow(unittest.TestCase):
         self.assertNotIn(b'gizli@ornek.test', raw)
         self.assertIn(b'not.txt', raw)
         self.assertEqual(self.c.get('/api/messages', params={'box': 'drafts'}).json()['total'], 0)
-        self.assertTrue(wait(lambda: len(self.world.boxes['Sent'].msgs) == 2))
+        self.assertTrue(wait(lambda: len(self.world.boxes['Sent'].msgs) == sent_before + 1))
         self.assertTrue(wait(lambda: self.c.get('/api/jobs').json()['jobs'][str(self.acc)]['state'] == 'done'))
         sent = self.c.get('/api/messages', params={'box': 'sent', 'q': 'gönderimi'}).json()
         self.assertEqual(sent['total'], 1)                                    # Gönderilenler'den gelen kopya ikinci kez eklenmez

@@ -30,6 +30,7 @@ NET_TIMEOUT_S = 30
 
 # Harita: IP konum veritabanı (MMDB; deploy.sh DB-IP City Lite indirir) ve harita karolarının adresi
 GEOIP_DB = Path(os.environ.get('MM_GEOIP_DB', str(DATA_DIR / 'geoip' / 'city.mmdb')))
+TZ = os.environ.get('MM_TZ', 'Europe/Istanbul').strip()          # kullanıcının saat dilimi bilinmiyorsa (takvim önerileri)
 MAP_TILES = os.environ.get('MM_MAP_TILES', 'https://tile.openstreetmap.org/{z}/{x}/{y}.png').strip()
 MAP_ATTRIBUTION = os.environ.get('MM_MAP_ATTRIBUTION', '© OpenStreetMap katkıcıları').strip()
 

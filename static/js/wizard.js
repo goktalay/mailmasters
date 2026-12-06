@@ -192,7 +192,7 @@ export function eventDialog(ctx, ev = {}) {
   const start = h('input', { type: 'datetime-local', value: toLocalInput(start0) });
   const end = h('input', { type: 'datetime-local', value: toLocalInput(ev.end ?? start0 + 3600) });
   const allDay = h('input', { type: 'checkbox', checked: !!ev.all_day });
-  const lead = ev.remind_at != null ? String(Math.max(0, start0 - ev.remind_at)) : (ev.id ? '' : '600');
+  const lead = ev.remind_at != null ? String(Math.max(0, start0 - ev.remind_at)) : (ev.id && !ev.auto ? '' : '600');
   const remind = sel(REMIND.some(r => r[0] === lead) ? REMIND : [...REMIND, [lead, 'Özel']], lead);
   const note = h('textarea', { rows: 3, value: ev.note || '' });
   start.addEventListener('change', () => { if (fromLocalInput(end.value) <= fromLocalInput(start.value)) end.value = toLocalInput(fromLocalInput(start.value) + 3600); });
@@ -200,6 +200,7 @@ export function eventDialog(ctx, ev = {}) {
     title: ev.id ? 'Etkinliği düzenle' : 'Takvime ekle',
     body: [h('label', {}, 'Başlık', title), h('div', { class: 'row2' }, h('label', {}, 'Başlangıç', start), h('label', {}, 'Bitiş', end)),
       h('label', { class: 'check' }, allDay, 'Tüm gün'), h('label', {}, 'Uyarı', remind), h('label', {}, 'Not', note),
+      ev.auto ? h('p', { class: 'muted auto-hint' }, 'Bu etkinlik iletiden kendiliğinden bulundu. Kaydederseniz onaylanmış olur; yanlışsa silin.') : null,
       ev.message_id ? h('button', { class: 'btn small', type: 'button', onclick: () => ctx.openMessage(ev.message_id) }, 'Bağlı iletiyi aç') : null],
     buttons: [
       ev.id && { label: 'Sil', cls: 'danger', fn: async close => { await del('/events/' + ev.id); close(); ctx.changed(true); } },

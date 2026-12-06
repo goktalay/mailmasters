@@ -82,8 +82,14 @@ CREATE TABLE places(
 CREATE INDEX places_message ON places(message_id);
 CREATE INDEX messages_origin ON messages(origin_ip);
 """,
+    4: """
+ALTER TABLE events ADD COLUMN auto INT DEFAULT 0;           -- 1: iletiden kendiliğinden bulundu (kullanıcı düzenleyince 0)
+ALTER TABLE events ADD COLUMN kind TEXT DEFAULT '';          -- 'meeting' | 'payment' | 'promise'
+ALTER TABLE messages ADD COLUMN agenda_scan INT DEFAULT 0;   -- ileti takvim önerileri için tarandı
+CREATE INDEX events_message ON events(message_id);
+""",
 }
-USER_VERSION = 3
+USER_VERSION = 4
 
 _init_lock = threading.Lock()
 _ready = set()

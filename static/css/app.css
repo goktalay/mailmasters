@@ -490,3 +490,18 @@ html[data-theme=dark] .map .leaflet-tile-pane { filter: invert(1) hue-rotate(180
 .map-field .dates { flex-wrap: wrap; }
 .map-field .dates input { min-width: 0; flex: 1 1 120px; }
 .map-field select { width: 100%; }
+
+/* takvim: iletilerden kendiliğinden bulunan etkinlikler (tür rengi + simge; kesik çizgi = onaylanmamış) */
+.ev .ic { display: inline-flex; vertical-align: -2px; margin-right: 3px; }
+.ev .ic svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ev.k-meeting { border-left-color: #3b82f6; }
+.ev.k-payment { border-left-color: #10b981; }
+.ev.k-promise { border-left-color: #ea6a12; }
+.ev.auto { border-left-style: dashed; background: color-mix(in srgb, var(--sel) 55%, transparent); }
+.mk.k-meeting { --c: #3b82f6; }
+.mk.k-payment { --c: #10b981; }
+.mk.k-promise { --c: #ea6a12; }
+.cal-auto { padding-bottom: 8px; }
+.cal-upcoming { font-size: 12px; color: var(--muted); padding: 6px 14px 2px; }
+.auto-hint { font-size: 12.5px; margin: 0; }
+.map-kind .mk .ic { display: flex; }

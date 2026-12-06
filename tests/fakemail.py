@@ -305,11 +305,31 @@ def seed(world, n=40):
                                  msgid='<seed-s1@ornek.test>'), flags=['\\Seen'], date=now - 3600)
 
 
+def seed_agenda(world):
+    """Tarih içeren iletiler: randevu, verilen söz, ödeme / alacak ve takvim daveti (takvim önerileri denemesi). Dönüş: kullanılan günler."""
+    now = time.time()
+    day = lambda n: time.strftime('%d.%m.%Y', time.localtime(now + n * 86400))     # noqa: E731
+    inbox, sent = world.boxes['INBOX'], world.boxes['Sent']
+    ics = ('BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nSUMMARY:Ürün tanıtımı\r\nDTSTART:' + time.strftime('%Y%m%dT110000Z', time.gmtime(now + 7 * 86400))
+           + '\r\nDTEND:' + time.strftime('%Y%m%dT120000Z', time.gmtime(now + 7 * 86400)) + '\r\nLOCATION:Toplantı salonu\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n')
+    items = [
+        (inbox, 'Mehmet Demir <mehmet@firma.test>', world.user, 'Proje toplantısı', f"Merhaba,\n\nToplantımızı {day(5)} saat 14:30'da ofiste yapalım.\n\nMehmet", ()),
+        (inbox, 'Fatura Servisi <fatura@saglayici.test>', world.user, 'Fatura 9001', f'Fatura tarihi: {day(0)}\nSon ödeme tarihi:\n{day(9)}\nTutar: 12.450,00 TL', ()),
+        (inbox, 'Ayşe Yılmaz <ayse@ornek.test>', world.user, 'Haftalık rapor', f'Merhaba,\n\nRaporu {day(4)} tarihine kadar göndereceğim.\n\nAyşe', ()),
+        (inbox, 'Zeynep Kaya <zeynep@ajans.test>', world.user, 'Davet: Ürün tanıtımı', 'Davet ektedir.', [('davet.ics', 'text/calendar', ics.encode())]),
+        (sent, f'Demo <{world.user}>', 'can@firma.test', 'Teklif hakkında', f'Merhaba Can Bey,\n\nTeklifi {day(6)} tarihine kadar ileteceğim.\n\nDemo', ()),
+        (sent, f'Demo <{world.user}>', 'can@firma.test', 'Fatura 77', f'Ekte faturamız yer almaktadır.\nÖdemenizi {day(12)} tarihine kadar bekleriz. Toplam 3.200 USD', ()),
+    ]
+    for n, (box, frm, to, subj, text, atts) in enumerate(items):
+        box.add(make(frm, to, subj, text, None, now - 900 - n * 60, atts, msgid=f'<seed-agenda-{n}@ornek.test>'), flags=['\\Seen'], date=now - 900 - n * 60)
+
+
 if __name__ == '__main__':
     import os
     import sys
     w = World()
     seed(w)
+    seed_agenda(w)
     if len(sys.argv) > 1:                                   # python -m tests.fakemail <klasör>: klasördeki dosyalar ek olarak gelir (ön izleme denemesi)
         files = [(n, 'application/octet-stream', open(os.path.join(sys.argv[1], n), 'rb').read()) for n in sorted(os.listdir(sys.argv[1]))]
         w.boxes['INBOX'].add(make('Zeynep Kaya <zeynep@ajans.test>', w.user, 'Örnek dosyalar', 'Dosyalar ekte.', None, time.time(), files,

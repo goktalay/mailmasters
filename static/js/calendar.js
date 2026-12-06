@@ -1,8 +1,15 @@
 // Takvim görünümü: gün, hafta, ay, yıl. Etkinlikler iletilere bağlanabilir ve uyarı verebilir.
-import { get } from './api.js';
-import { $, btn, DOW, fail, fmtFull, h, icon, iconBtn, MONTHS } from './ui.js';
+import { get, post } from './api.js';
+import { $, btn, DOW, fail, fmtCount, fmtFull, h, icon, iconBtn, MONTHS, store } from './ui.js';
 
 const DAY = 86400, HOUR_PX = 44;
+// İletilerden kendiliğinden bulunan etkinlik türleri: [anahtar, simge, ad, açıklama]
+const KINDS = [
+  ['meeting', 'calendar', 'Randevular', 'Toplantı, görüşme, randevu; takvim daveti ekleri (.ics)'],
+  ['payment', 'coin', 'Ödeme ve alacaklar', 'Son ödeme / vade tarihleri; gönderdiğiniz faturalar alacak olarak görünür'],
+  ['promise', 'flag', 'Verilen sözler', '"Cuma gününe kadar göndereceğim" gibi tarih verilmiş sözler, teslim tarihleri'],
+];
+const KIND_ICON = Object.fromEntries(KINDS.map(k => [k[0], k[1]]));
 const MODES = [['day', 'Gün'], ['week', 'Hafta'], ['month', 'Ay'], ['year', 'Yıl']];
 const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
@@ -13,15 +20,18 @@ const hm = t => { const d = new Date(t * 1000); return `${String(d.getHours()).p
 
 export function calendarView(ctx) {
   const tree = $('#tree'), content = $('#content');
-  const st = { mode: 'month', date: new Date() };
+  const st = { mode: 'month', date: new Date(), on: store.get('cal.kinds', { meeting: true, payment: true, promise: true }), agenda: null, timer: 0 };
+  const shown = list => list.filter(e => !e.kind || st.on[e.kind] !== false);
   const title = h('h2', {}), body = h('div', { class: 'page-body' }), modes = h('div', { class: 'chips' });
 
   const newAt = (d, hour = null) => {
     const s = new Date(d.getFullYear(), d.getMonth(), d.getDate(), hour ?? Math.min(23, new Date().getHours() + 1));
     ctx.eventDialog({ start: ts(s), end: ts(s) + 3600 });
   };
-  const evEl = (e, withTime = true) => h('div', { class: 'ev' + (e.message_id ? ' mail' : ''), title: `${e.title} — ${fmtFull(e.start)}`, onclick: x => { x.stopPropagation(); ctx.eventDialog(e); } },
-    withTime && !e.all_day ? hm(e.start) + ' ' : '', e.title);
+  const evEl = (e, withTime = true) => h('div', {
+    class: 'ev' + (e.kind ? ' k-' + e.kind : e.message_id ? ' mail' : '') + (e.auto ? ' auto' : ''),
+    title: `${e.title} — ${fmtFull(e.start)}${e.auto ? '\nİletiden kendiliğinden bulundu' : ''}`, onclick: x => { x.stopPropagation(); ctx.eventDialog(e); },
+  }, e.kind ? icon(KIND_ICON[e.kind] || 'calendar') : null, withTime && !e.all_day ? hm(e.start) + ' ' : '', e.title);
   const onDay = (events, d) => { const a = ts(d), b = a + DAY; return events.filter(e => e.start < b && Math.max(e.end, e.start + 1) > a); };
 
   function range() {
@@ -102,17 +112,50 @@ export function calendarView(ctx) {
       : st.mode === 'day' ? `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${DOW[(d.getDay() + 6) % 7]}`
         : `${from.getDate()} ${MONTHS[from.getMonth()]} – ${addDays(to, -1).getDate()} ${MONTHS[addDays(to, -1).getMonth()]} ${addDays(to, -1).getFullYear()}`;
     let events;
-    try { events = (await get('/events', { start: ts(from), end: ts(to) })).events; } catch (e) { fail(e); return; }
+    try { events = shown((await get('/events', { start: ts(from), end: ts(to) })).events); } catch (e) { fail(e); return; }
     body.replaceChildren(...(st.mode === 'month' ? monthGrid(events, from) : st.mode === 'year' ? yearGrid(events) : timeGrid(events, from, st.mode === 'day' ? 1 : 7)));
+  }
+
+  // ---- iletilerden bulunanlar: tarama durumu ve tür süzgeci
+  async function scan(reset = false) {
+    try { st.agenda = { ...(st.agenda || {}), job: (await post('/agenda/scan', { tz: Intl.DateTimeFormat().resolvedOptions().timeZone, reset })).job }; } catch (e) { fail(e); return; }
+    watch();
+  }
+  function watch() { clearTimeout(st.timer); st.timer = setTimeout(async () => { if (body.isConnected) { await loadAgenda(); } }, 1200); }
+  async function loadAgenda(first = false) {
+    const was = st.agenda?.job?.state;
+    try { st.agenda = await get('/agenda'); } catch { return; }
+    const job = st.agenda.job;
+    if (job.state === 'running') watch();
+    else if (first && st.agenda.pending) { scan(); return; }                    // yeni gelmiş / hiç taranmamış iletiler: kendiliğinden tara
+    if (was === 'running' || job.state === 'running') await Promise.all([draw(), drawTree()]);
+  }
+
+  function agendaBox() {
+    const a = st.agenda, job = a?.job || {};
+    const fill = h('i', {}); fill.style.width = (job.total ? Math.min(100, Math.floor(job.done * 100 / job.total)) : 0) + '%';
+    return h('div', { class: 'map-side cal-auto' },
+      h('div', { class: 'map-field' }, h('span', {}, 'İletilerden bulunanlar'),
+        h('div', { class: 'map-kinds' }, KINDS.map(([k, ic, label, hint]) => {
+          const c = h('input', { type: 'checkbox', checked: st.on[k] !== false, onchange: () => { st.on[k] = c.checked; store.set('cal.kinds', st.on); draw(); drawTree(); } });
+          return h('label', { class: 'map-kind', title: hint }, c, h('span', { class: 'mk k-' + k }, icon(ic)), h('span', { class: 'grow' }, label), h('span', { class: 'count' }, a ? fmtCount(a.counts[k] || 0) : ''));
+        }))),
+      job.state === 'running' ? h('div', { class: 'map-note' }, h('b', {}, 'İletiler taranıyor…'), h('div', { class: 'progress' }, fill),
+        h('span', {}, `${fmtCount(job.done)} / ${fmtCount(job.total)} ileti · ${fmtCount(job.found)} etkinlik bulundu`)) : null,
+      job.state !== 'running' && a ? h('div', { class: 'map-note muted' },
+        'Randevu, verilen söz ve ödeme tarihleri iletilerden kendiliğinden yerleştirilir (kesik çizgili). İletiler sunucuda taranır, dışarı gönderilmez. Yanlış olanı silin; düzenlediğiniz kalıcı olur.',
+        btn('Yeniden tara', () => { if (confirm('Kendiliğinden bulunan etkinlikler silinip bütün iletiler yeniden taranacak. Düzenledikleriniz korunur.')) scan(true); }, 'small', 'refresh')) : null);
   }
 
   async function drawTree() {
     const now = Math.floor(Date.now() / 1000);
     let events = [];
-    try { events = (await get('/events', { start: now, end: now + 60 * DAY })).events.slice(0, 30); } catch { /* yaklaşanlar isteğe bağlı */ }
+    try { events = shown((await get('/events', { start: now, end: now + 60 * DAY })).events).slice(0, 30); } catch { /* yaklaşanlar isteğe bağlı */ }
     tree.replaceChildren(h('div', { class: 'tree-head' }, h('h2', {}, 'Takvim'), iconBtn('plus', 'Yeni etkinlik', () => newAt(st.date))),
+      agendaBox(),
+      h('div', { class: 'cal-upcoming' }, 'Yaklaşanlar'),
       events.length ? h('ul', {}, events.map(e => h('li', {}, h('div', { class: 'node', onclick: () => { st.date = new Date(e.start * 1000); st.mode = 'day'; ctx.pane('list'); draw(); } },
-        icon(e.remind_at != null && !e.reminded ? 'bell' : 'calendar'), h('span', { class: 'label' }, e.title, h('small', {}, fmtFull(e.start)))))))
+        icon(e.kind ? KIND_ICON[e.kind] : e.remind_at != null && !e.reminded ? 'bell' : 'calendar'), h('span', { class: 'label' }, e.title, h('small', {}, fmtFull(e.start)))))))
         : h('div', { class: 'tree-empty' }, 'Önümüzdeki 60 günde etkinlik yok. Bir iletiyi açıp "Takvime ekle" ile tarihe bağlayabilir, uyarı kurabilirsiniz.',
           btn('Yeni etkinlik', () => newAt(st.date), 'primary', 'plus')));
   }
@@ -125,6 +168,7 @@ export function calendarView(ctx) {
           iconBtn('back', 'Önceki', () => step(-1)), iconBtn('chevron', 'Sonraki', () => step(1)), title, modes), body));
       ctx.pane('list');
       await Promise.all([draw(), drawTree()]);
+      loadAgenda(true).then(drawTree);
     },
     refreshTree: async () => { await Promise.all([draw(), drawTree()]); },
   };
