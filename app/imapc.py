@@ -123,8 +123,9 @@ class Imap:
         except (OSError, imaplib.IMAP4.error) as e:
             raise ImapError('connect_failed', str(e)[:200])
         try:
+            self.m._encoding = 'utf-8'   # ASCII dışı parola / kullanıcı adı (imaplib varsayılanı ascii: UnicodeEncodeError)
             self.m.login(acc['username'], password)
-        except imaplib.IMAP4.error as e:
+        except (imaplib.IMAP4.error, UnicodeError) as e:
             self.close()
             raise ImapError('auth_failed', str(e)[:200])
         except OSError as e:
@@ -242,3 +243,21 @@ class Imap:
 
     def append(self, path, raw, seen=True):
         self._ok(self.m.append(quote(path), '(\\Seen)' if seen else None, None, raw), 'APPEND')
+
+
+def _guarded(fn):
+    """Bağlantı kopması, zaman aşımı ya da protokol hatası her zaman ImapError olarak çıkar (çağıranlar yalnız onu bekler)."""
+    def wrapper(self, *a, **kw):
+        try:
+            return fn(self, *a, **kw)
+        except ImapError:
+            raise
+        except (OSError, imaplib.IMAP4.error, UnicodeError, ValueError) as e:
+            raise ImapError('imap_failed', f'{fn.__name__}: {e}'[:200])
+    wrapper.__name__, wrapper.__doc__ = fn.__name__, fn.__doc__
+    return wrapper
+
+
+for _n, _f in list(vars(Imap).items()):
+    if callable(_f) and not _n.startswith('_') and _n != 'close':
+        setattr(Imap, _n, _guarded(_f))

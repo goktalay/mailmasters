@@ -1,4 +1,5 @@
 """Giden posta: iletiyi oluşturur ve SMTP ile gönderir."""
+import base64
 import smtplib
 import socket
 import ssl
@@ -50,7 +51,12 @@ def _open(acc, password):
         raise SmtpError('connect_failed', str(e)[:200])
     try:
         if s.has_extn('auth'):
-            s.login(acc['username'], password)
+            try:
+                s.login(acc['username'], password)
+            except UnicodeEncodeError:   # smtplib ASCII ister; UTF-8 kimlik bilgisi AUTH PLAIN ile gönderilir
+                code, resp = s.docmd('AUTH', 'PLAIN ' + base64.b64encode(f"\0{acc['username']}\0{password}".encode()).decode())
+                if code != 235:
+                    raise smtplib.SMTPAuthenticationError(code, resp)
     except smtplib.SMTPAuthenticationError as e:
         s.close()
         raise SmtpError('auth_failed', str(e)[:200])

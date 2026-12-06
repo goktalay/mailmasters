@@ -1,5 +1,6 @@
 """Mail Masters web sunucusu: oturum, statik dosyalar ve güvenlik başlıkları. API uçları app/api.py içinde."""
 import hashlib
+import logging
 import secrets
 from contextlib import asynccontextmanager
 
@@ -32,6 +33,12 @@ app = FastAPI(title='Mail Masters', version=config.VERSION, docs_url=None, redoc
 @app.exception_handler(Err)
 async def _err(request: Request, e: Err):
     return JSONResponse({'code': e.code, 'message': e.message}, status_code=e.status)
+
+
+@app.exception_handler(Exception)
+async def _crash(request: Request, e: Exception):
+    logging.getLogger('mailmasters').exception('beklenmeyen hata: %s %s', request.method, request.url.path)
+    return JSONResponse({'code': 'server_error', 'message': f'Beklenmeyen sunucu hatası ({type(e).__name__}). Lütfen yeniden deneyin.'}, status_code=500)
 
 
 @app.middleware('http')

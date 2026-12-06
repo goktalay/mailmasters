@@ -102,6 +102,9 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.c.post('/api/accounts', headers=H, json=self.account_body()).json()['code'], 'exists')
         r = self.c.post('/api/accounts', headers=H, json=self.account_body(email='baska@ornek.test', username='demo@ornek.test', password='yanlis'))
         self.assertEqual((r.status_code, r.json()['code']), (422, 'auth_failed'))
+        for kw in ({'password': 'şifreçö'}, {'username': 'kullanıcı'}):   # ASCII dışı kimlik bilgisi sunucuyu çökertmez
+            r = self.c.post('/api/accounts', headers=H, json=self.account_body(email='baska@ornek.test', **kw))
+            self.assertEqual((r.status_code, r.json()['code']), (422, 'auth_failed'), r.text)
 
     def test_02_import(self):
         job = self.c.get('/api/jobs').json()['jobs'][str(self.acc)]

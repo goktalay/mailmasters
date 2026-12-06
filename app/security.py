@@ -55,7 +55,7 @@ def vet_host(host, port, allowed_ports):
         infos = socket.getaddrinfo(host, int(port), type=socket.SOCK_STREAM)
     except OSError:
         raise HostError('dns_failed')
-    ips = [i[4][0] for i in infos]
+    ips = [i[4][0] for i in sorted(infos, key=lambda i: i[0] != socket.AF_INET)]   # IPv4 önce: IPv6 yolu olmayan sunucularda bağlantı takılmasın
     if not ips:
         raise HostError('dns_failed')
     if not config.ALLOW_PRIVATE_HOSTS:
