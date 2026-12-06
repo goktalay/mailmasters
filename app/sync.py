@@ -140,6 +140,13 @@ def _fetch_batch(con, imap, account_id, f, uids, job):
                                          outgoing=int(f['role'] == 'sent'))
             con.execute('INSERT OR REPLACE INTO msg_loc(message_id,rfolder_id,uid) VALUES(?,?,?)', (mid, f['id'], uid))
             job['added'] += int(new)
+        else:
+            # Sınırı aşan ya da sunucunun gövdesini vermediği ileti: konumu boş kayıtla işaretlenir. Yoksa her eşitlemede yeniden
+            # "bekleyen" sayılır ve ilerleme kutusu hiç kapanmaz ("0 / 2 ileti").
+            size = meta[uid]['size'] if uid in meta else 0
+            log.warning('ileti atlandı a%s %s uid %s (%s bayt)', account_id, f['path'], uid, size)
+            con.execute('INSERT OR IGNORE INTO msg_loc(message_id,rfolder_id,uid) VALUES(NULL,?,?)', (f['id'], uid))
+            job['skipped'] = job.get('skipped', 0) + 1
         job['done'] += 1
 
 

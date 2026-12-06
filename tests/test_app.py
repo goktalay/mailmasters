@@ -208,6 +208,21 @@ class Flow(unittest.TestCase):
         self.assertEqual((hit['total'], hit['messages'][0]['subject']), (1, 'Taze ileti zürafa'))
         self.assertEqual(self.c.get('/api/search', params={'q': 'zurafa'}).json()['total'], 1)           # aksansız arama
 
+    def test_04b_oversize_is_not_retried(self):
+        from app import config
+        self.world.boxes['INBOX'].add(fakemail.make('Büyük <buyuk@baska.test>', 'demo@ornek.test', 'Sınırı aşan ileti', 'x' * 5000, None, time.time(),
+                                                    msgid='<buyuk-1@baska.test>'))
+        limit, config.MAX_MESSAGE_BYTES = config.MAX_MESSAGE_BYTES, 2000
+        try:
+            self.resync()
+            job = self.c.get('/api/jobs').json()['jobs'][str(self.acc)]
+            self.assertEqual((job['total'], job['done'], job.get('skipped')), (1, 1, 1))
+            self.resync()                                                                                # ikinci kez bekleyen görünmemeli
+            self.assertEqual(self.c.get('/api/jobs').json()['jobs'][str(self.acc)]['total'], 0)
+        finally:
+            config.MAX_MESSAGE_BYTES = limit
+        self.assertEqual(self.c.get('/api/search', params={'q': 'Sınırı aşan'}).json()['total'], 0)
+
     def test_05_own_folders(self):
         a = self.c.post('/api/folders', headers=H, json={'kind': 'mail', 'name': 'Müşteriler'}).json()['id']
         b = self.c.post('/api/folders', headers=H, json={'kind': 'mail', 'name': 'Önemli', 'parent_id': a}).json()['id']
