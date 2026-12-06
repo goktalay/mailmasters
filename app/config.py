@@ -23,7 +23,8 @@ ALLOW_PRIVATE_HOSTS = os.environ.get('MM_ALLOW_PRIVATE_HOSTS', '0') == '1'
 
 SYNC_INTERVAL_S = int(os.environ.get('MM_SYNC_INTERVAL_S', '300'))   # 0: arka plan eşitlemesi kapalı
 QUOTA_MB = int(os.environ.get('MM_QUOTA_MB', '10240'))               # kullanıcı başına veritabanı sınırı
-MAX_MESSAGE_BYTES = 50 * 1024 * 1024
+MAX_MESSAGE_BYTES = int(os.environ.get('MM_MAX_MESSAGE_MB', '0')) * 1024 * 1024   # 0: sınır yok, her boyutta ileti indirilir
+OLD_MESSAGE_LIMIT = 50 * 1024 * 1024                                 # 0.5.0'a kadar geçerli sınır (atlanmışların yeniden alınması için)
 MAX_SEND_BYTES = 25 * 1024 * 1024
 MAX_BODY_CHARS = 2_000_000
 NET_TIMEOUT_S = 30

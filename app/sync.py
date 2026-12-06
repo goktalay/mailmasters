@@ -10,6 +10,7 @@ from .imapc import Imap, ImapError
 
 log = logging.getLogger('mailmasters.sync')
 BATCH = 20
+BIG = 8 * 1024 * 1024         # bundan büyük iletiler tek tek indirilir (bellek)
 JOBS = {}                      # (user_id, account_id) -> durum sözlüğü
 _locks = {}
 _guard = threading.Lock()
@@ -76,6 +77,7 @@ def run(user_id, account_id, job):
                         con.execute('DELETE FROM msg_loc WHERE rfolder_id=?', (f['id'],))
                     con.execute('UPDATE rfolders SET uidvalidity=?, total=? WHERE id=?', (st['uidvalidity'] or f['uidvalidity'], st['messages'], f['id']))
                     con.commit()
+                    _retry_oversize(con, imap, f)
                     have = {r['uid'] for r in con.execute('SELECT uid FROM msg_loc WHERE rfolder_id=?', (f['id'],))}
                     server = imap.uids(acc['import_since'])
                     missing = sorted((u for u in server if u not in have), reverse=True)
@@ -128,10 +130,32 @@ def _refresh_flags(con, imap, f, uids):
     con.commit()
 
 
+def _retry_oversize(con, imap, f):
+    """Eski boyut sınırı yüzünden atlanmış iletileri yeniden indirilecek duruma getirir (klasör başına bir kez).
+
+    Atlanan ile kullanıcının kalıcı sildiği ileti aynı boş kayıtla tutulur; ayrım sunucudaki boyuttan yapılır: eski sınırın
+    üstündeki ileti hiç indirilmemiştir, dolayısıyla silinmiş de olamaz."""
+    key = f'big_retry_{f["id"]}'
+    if con.execute('SELECT 1 FROM settings WHERE key=?', (key,)).fetchone():
+        return
+    empty = [r['uid'] for r in con.execute('SELECT uid FROM msg_loc WHERE rfolder_id=? AND message_id IS NULL', (f['id'],))]
+    for i in range(0, len(empty), 500):
+        for uid, m in imap.meta(empty[i:i + 500]).items():
+            if m['size'] > config.OLD_MESSAGE_LIMIT:
+                con.execute('DELETE FROM msg_loc WHERE rfolder_id=? AND uid=? AND message_id IS NULL', (f['id'], uid))
+    con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,'1')", (key,))
+    con.commit()
+
+
 def _fetch_batch(con, imap, account_id, f, uids, job):
     meta = imap.meta(uids)
-    wanted = [u for u in uids if u in meta and meta[u]['size'] <= config.MAX_MESSAGE_BYTES]
-    bodies = imap.bodies(wanted)
+    limit = config.MAX_MESSAGE_BYTES
+    wanted = [u for u in uids if u in meta and (not limit or meta[u]['size'] <= limit)]
+    small = [u for u in wanted if meta[u]['size'] <= BIG]
+    bodies = imap.bodies(small)
+    for u in wanted:
+        if meta[u]['size'] > BIG:
+            bodies.update(imap.bodies([u]))
     for uid in uids:
         raw = bodies.get(uid)
         if raw is not None:

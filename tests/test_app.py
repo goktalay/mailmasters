@@ -219,9 +219,22 @@ class Flow(unittest.TestCase):
             self.assertEqual((job['total'], job['done'], job.get('skipped')), (1, 1, 1))
             self.resync()                                                                                # ikinci kez bekleyen görünmemeli
             self.assertEqual(self.c.get('/api/jobs').json()['jobs'][str(self.acc)]['total'], 0)
+            self.assertEqual(self.c.get('/api/search', params={'q': 'Sınırı aşan'}).json()['total'], 0)
         finally:
             config.MAX_MESSAGE_BYTES = limit
-        self.assertEqual(self.c.get('/api/search', params={'q': 'Sınırı aşan'}).json()['total'], 0)
+        self.assertEqual(limit, 0)                                                                       # varsayılan: sınır yok
+        # eski sınır yüzünden atlanmış ileti, sınır kalkınca kendiliğinden yeniden indirilir
+        from app import db
+        con = db.user_db(self.uid())
+        con.execute("DELETE FROM settings WHERE key LIKE 'big_retry_%'")
+        con.commit()
+        con.close()
+        old, config.OLD_MESSAGE_LIMIT = config.OLD_MESSAGE_LIMIT, 2000
+        try:
+            self.resync()
+        finally:
+            config.OLD_MESSAGE_LIMIT = old
+        self.assertEqual(self.c.get('/api/search', params={'q': 'Sınırı aşan'}).json()['total'], 1)
 
     def test_05_own_folders(self):
         a = self.c.post('/api/folders', headers=H, json={'kind': 'mail', 'name': 'Müşteriler'}).json()['id']
