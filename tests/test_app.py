@@ -511,6 +511,40 @@ class Flow(unittest.TestCase):
         self.assertNotIn('Randevu: Proje toplantısı', titles)                                           # aynı iletinin onaylısı varken yinelenmez
         self.assertIn('Ödeme 12.450,00 TL: Fatura 9001', titles)                                         # baştan taramada geri gelir
 
+    def test_08c_projects(self):
+        """Aday projeler yalnız düğmeyle taranır; aday projeye çevrilir, iletiler projeye eklenip çıkarılır."""
+        fakemail.seed_projects(self.world)
+        self.resync()
+        self.assertEqual(self.c.get('/api/projects').json()['candidates'], [])                           # tarama istenmeden aday çıkmaz
+        self.assertEqual(self.c.post('/api/projects/candidates/scan', headers=H).status_code, 200)
+        self.assertTrue(wait(lambda: self.c.get('/api/projects').json()['job']['state'] == 'done'))
+        cands = {x['name']: x for x in self.c.get('/api/projects').json()['candidates']}
+        self.assertEqual((cands['Kule Residence']['count'], cands['Kule Residence']['threads']), (4, 3))
+        self.assertEqual(cands['ATLAS']['count'], 4)
+        self.assertNotIn('FIRSAT', cands)                                                                # bülten gönderenleri aday üretmez
+        self.assertFalse({'Residence', 'Kule', 'Fatura', 'Toplantı'} & set(cands), sorted(cands))
+        self.assertEqual(self.c.get('/api/messages', params={'candidate': cands['ATLAS']['id']}).json()['total'], 4)
+        pid = self.c.post('/api/projects', headers=H, json={'name': 'Kule Residence', 'candidate_id': cands['Kule Residence']['id']}).json()['id']
+        self.assertEqual(self.c.post('/api/projects', headers=H, json={'name': 'kule residence'}).status_code, 409)
+        self.c.delete(f"/api/projects/candidates/{cands['ATLAS']['id']}", headers=H)
+        self.c.post('/api/projects/candidates/scan', headers=H)
+        self.assertTrue(wait(lambda: self.c.get('/api/projects').json()['job']['state'] == 'done'))
+        again = [x['name'] for x in self.c.get('/api/projects').json()['candidates']]
+        self.assertFalse({'ATLAS', 'Kule Residence'} & set(again), again)                                # reddedilen ve projeye dönüşen yeniden önerilmez
+        msgs = self.c.get('/api/messages', params={'project': pid}).json()
+        self.assertEqual(msgs['total'], 4)
+        other = self.c.get('/api/search', params={'q': 'ATLAS'}).json()['messages'][0]['id']
+        self.c.post(f'/api/projects/{pid}/messages', headers=H, json={'ids': [other]})
+        self.assertEqual(self.c.get(f'/api/messages/{other}').json()['projects'], [{'id': pid, 'name': 'Kule Residence'}])
+        p = self.c.get('/api/projects').json()['projects'][0]
+        self.assertEqual((p['name'], p['count']), ('Kule Residence', 5))
+        self.c.post(f'/api/projects/{pid}/messages', headers=H, json={'ids': [other], 'remove': True})
+        self.c.patch(f'/api/projects/{pid}', headers=H, json={'name': 'Kule'})
+        self.assertEqual([(x['name'], x['count']) for x in self.c.get('/api/projects').json()['projects']], [('Kule', 4)])
+        self.c.delete(f'/api/projects/{pid}', headers=H)
+        self.assertEqual(self.c.get('/api/projects').json()['projects'], [])
+        self.assertEqual(self.c.get('/api/search', params={'q': 'hakediş'}).json()['total'], 1)          # proje silinince iletiler durur
+
     def test_agenda_extractor(self):
         import datetime as dt
         from zoneinfo import ZoneInfo

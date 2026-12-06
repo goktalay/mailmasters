@@ -24,6 +24,31 @@ export async function moveFiles(ids, ctx, folderId) {
   return true;
 }
 
+/** İletileri projeye ekler; proje verilmezse seçtirir (yeni proje de açılabilir). */
+export async function addToProject(ids, ctx, projectId) {
+  if (projectId === undefined) projectId = await pickProject();
+  if (projectId == null) return false;
+  await post(`/projects/${projectId}/messages`, { ids });
+  toast(ids.length > 1 ? `${ids.length} ileti projeye eklendi` : 'İleti projeye eklendi', 'ok');
+  ctx.changed();
+  return true;
+}
+
+function pickProject() {
+  return new Promise(resolve => {
+    let done = false, m = null;
+    const finish = v => { done = true; m.close(); resolve(v); };
+    const list = h('div', { class: 'pick-list' }, h('div', { class: 'muted' }, 'Yükleniyor…'));
+    const name = h('input', { placeholder: 'Yeni proje adı', maxLength: 120 });
+    const create = async () => { if (!name.value.trim()) return; try { finish((await post('/projects', { name: name.value.trim() })).id); } catch (e) { fail(e); } };
+    name.addEventListener('keydown', e => { if (e.key === 'Enter') create(); });
+    m = modal({ title: 'Projeye ekle', body: [list, h('div', { class: 'pick-new' }, name, btn('Oluştur ve ekle', create, 'small primary', 'plus'))], onClose: () => { if (!done) resolve(null); } });
+    get('/projects').then(d => list.replaceChildren(...(d.projects.length
+      ? d.projects.map(p => h('button', { type: 'button', class: 'pick-item', onclick: () => finish(p.id) }, icon('briefcase'), h('span', { class: 'grow' }, p.name), h('small', {}, `${fmtCount(p.count)} ileti`)))
+      : [h('div', { class: 'muted' }, 'Henüz proje yok. Aşağıdan ilk projenizi oluşturun.')]))).catch(fail);
+  });
+}
+
 /** Tek iletiyi verilen kutuya çizer. hooks: {onChange(msg), onGone(id), onBack()} */
 export async function renderReader(box, id, ctx, hooks = {}) {
   box.replaceChildren(h('div', { class: 'empty' }, h('span', { class: 'spin' })));
@@ -65,6 +90,7 @@ export async function renderReader(box, id, ctx, hooks = {}) {
     h('span', { class: 'grow' }), star,
     iconBtn('more', 'Diğer işlemler', e => menu(e.currentTarget, [
       { label: 'Klasöre taşı', icon: 'move', fn: () => moveMessages([id], ctx).catch(fail) },
+      { label: 'Projeye ekle', icon: 'briefcase', fn: () => addToProject([id], ctx).catch(fail) },
       { label: 'Takvime ekle', icon: 'calendar', fn: () => ctx.eventDialog({ title: m.subject || 'İleti', message_id: id }) },
       { label: 'Okunmadı olarak işaretle', icon: 'eye', fn: async () => { await patch('/messages', { ids: [id], seen: false }); m.seen = 0; hooks.onChange?.(m); ctx.changed(); } },
       !m.contact && m.from_addr && { label: 'Göndereni rehbere ekle', icon: 'user', fn: () => ctx.contactDialog({ name: m.from_name || m.from_addr, emails: [m.from_addr] }) },
@@ -147,6 +173,9 @@ export function mailPane(ctx) {
     bulk.replaceChildren(h('span', { class: 'muted' }, `${ids.length} seçili · ${fmtSize(st.items.filter(m => st.sel.has(m.id)).reduce((n, m) => n + m.size, 0))}`),
       btn('Okundu', act({ seen: true }), 'small'), btn('Okunmadı', act({ seen: false }), 'small'),
       btn('Taşı', async () => { try { if (await moveMessages(ids, ctx)) reload(true); } catch (e) { fail(e); } }, 'small', 'move'),
+      st.filter.project != null
+        ? btn('Projeden çıkar', async () => { try { await post(`/projects/${st.filter.project}/messages`, { ids, remove: true }); ctx.changed(); reload(true); } catch (e) { fail(e); } }, 'small')
+        : btn('Projeye ekle', async () => { try { if (await addToProject(ids, ctx)) reload(true); } catch (e) { fail(e); } }, 'small', 'briefcase'),
       st.filter.box === 'trash'
         ? [btn('Geri yükle', act({ deleted: false }), 'small'), btn('Kalıcı sil', async () => {
           if (await confirmBox('Kalıcı olarak sil', `${ids.length} ileti kalıcı olarak silinsin mi?`, 'Kalıcı sil', true)) { await post('/messages/purge', { ids }); ctx.changed(); reload(true); }

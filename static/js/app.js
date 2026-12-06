@@ -5,6 +5,7 @@ import { calendarView } from './calendar.js';
 import { compose } from './compose.js';
 import { openMessage } from './mailpane.js';
 import { $, fail, h, icon, menu, modal, splitter, store, toast } from './ui.js';
+import { projectsView } from './projects.js';
 import { initStatusbar } from './statusbar.js';
 import { aiView } from './ai.js';
 import { mapView } from './map.js';
@@ -12,7 +13,7 @@ import { accountsView, contactsView, filesView, foldersView, searchView } from '
 import { contactDialog, eventDialog } from './wizard.js';
 
 const VIEWS = [
-  ['accounts', 'Hesaplar', 'mail', accountsView], ['folders', 'Klasörler', 'folder', foldersView], ['contacts', 'Kişiler', 'users', contactsView],
+  ['accounts', 'Hesaplar', 'mail', accountsView], ['folders', 'Klasörler', 'folder', foldersView], ['projects', 'Projeler', 'briefcase', projectsView], ['contacts', 'Kişiler', 'users', contactsView],
   ['files', 'Dosyalar', 'file', filesView], ['calendar', 'Takvim', 'calendar', calendarView], ['map', 'Harita', 'pin', mapView], ['search', 'Arama', 'search', searchView], ['ai', 'AI', 'spark', aiView],
 ];
 const app = $('#app');

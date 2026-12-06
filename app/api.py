@@ -11,7 +11,7 @@ from urllib.parse import quote as urlquote
 from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
 
-from . import agenda, config, geo, preview, providers, security, smtpc, status, store, sync
+from . import agenda, config, geo, preview, projects, providers, security, smtpc, status, store, sync
 from . import db as dbm
 from .errors import Err
 from .imapc import Imap, ImapError
@@ -452,6 +452,12 @@ def _where(c, p):
     elif _int(p.get('folder')) is not None:
         w.append('m.folder_id=?')
         a.append(int(p['folder']))
+    if _int(p.get('project')) is not None:
+        w.append('m.id IN (SELECT message_id FROM project_messages WHERE project_id=?)')
+        a.append(int(p['project']))
+    if _int(p.get('candidate')) is not None:
+        w.append('m.id IN (SELECT value FROM json_each((SELECT mids FROM project_candidates WHERE id=?)))')
+        a.append(int(p['candidate']))
     if _int(p.get('contact')) is not None:
         w.append('m.id IN (SELECT message_id FROM msg_addr WHERE addr IN (SELECT email FROM contact_emails WHERE contact_id=?))')
         a.append(int(p['contact']))
@@ -528,7 +534,8 @@ def message(message_id: int, c: Ctx = Depends(ctx)):
             'folder_id': m['folder_id'], 'body_text': m['body_text'], 'has_html': bool(m['body_html']),
             'body_html': m['body_html'] if m['draft'] else '',
             'remote_images': bool(_REMOTE.search(m['body_html'] or '')), 'message_id': m['message_id'], 'refs': m['refs'],
-            'attachments': atts, 'contact': dict(contact) if contact else None, 'events': events}
+            'attachments': atts, 'contact': dict(contact) if contact else None, 'events': events,
+            'projects': [dict(r) for r in c.con.execute('SELECT p.id, p.name FROM projects p JOIN project_messages x ON x.project_id=p.id WHERE x.message_id=? ORDER BY p.name', (message_id,))]}
 
 
 BODY_STYLE = ('<style>html{color-scheme:light}body{font:14px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:14px;color:#1a2233;'
@@ -807,6 +814,99 @@ def contact_edit(contact_id: int, body: dict = Body(...), c: Ctx = Depends(ctx))
 @router.delete('/contacts/{contact_id}')
 def contact_delete(contact_id: int, c: Ctx = Depends(ctx)):
     c.con.execute('DELETE FROM contacts WHERE id=?', (contact_id,))
+    c.con.commit()
+    return {'ok': True}
+
+
+# ---- projeler ------------------------------------------------------------------------------------
+
+def _project(c, project_id):
+    r = c.con.execute('SELECT * FROM projects WHERE id=?', (project_id,)).fetchone()
+    if not r:
+        raise Err(404, 'not_found', 'Proje bulunamadı')
+    return r
+
+
+def _project_name(c, body, skip=None):
+    name = re.sub(r'\s+', ' ', str(body.get('name') or '')).strip()[:120]
+    if not name:
+        raise Err(422, 'invalid', 'Proje adı gerekli')
+    if any(projects.fold(r['name']) == projects.fold(name) and r['id'] != skip for r in c.con.execute('SELECT id, name FROM projects')):
+        raise Err(409, 'exists', 'Bu adda bir proje zaten var')
+    return name
+
+
+@router.get('/projects')
+def project_list(c: Ctx = Depends(ctx)):
+    """Projeler (ileti sayısı, okunmamış, boyut, son ileti) ve reddedilmemiş aday projeler."""
+    rows = c.con.execute(
+        'SELECT p.id, p.name, p.note, COUNT(m.id) count, COALESCE(SUM(m.seen=0),0) unread, COALESCE(SUM(m.size),0) size, MAX(m.date) last FROM projects p '
+        'LEFT JOIN project_messages x ON x.project_id=p.id LEFT JOIN messages m ON m.id=x.message_id AND m.deleted=0 AND m.draft=0 '
+        'GROUP BY p.id ORDER BY p.name COLLATE NOCASE').fetchall()
+    cands = [{'id': r['id'], 'name': r['name'], 'count': r['n'], 'threads': r['threads'], 'people': r['people'], 'first': r['first'], 'last': r['last'],
+              'samples': json.loads(r['samples'] or '[]')}
+             for r in c.con.execute('SELECT * FROM project_candidates WHERE dismissed=0 ORDER BY score DESC')]
+    scanned = c.con.execute('SELECT MAX(created) FROM project_candidates').fetchone()[0]
+    return {'projects': [dict(r) for r in rows], 'candidates': cands, 'job': projects.job_state(c.uid), 'scanned': scanned}
+
+
+@router.post('/projects')
+def project_add(body: dict = Body(...), c: Ctx = Depends(ctx)):
+    """Yeni proje. candidate_id verilirse adayın iletileri projeye bağlanır ve aday listeden kalkar."""
+    name = _project_name(c, body)
+    cur = c.con.execute('INSERT INTO projects(name,note,created) VALUES(?,?,?)', (name, str(body.get('note') or '')[:2000], dbm.now()))
+    pid, cid = cur.lastrowid, _int(body.get('candidate_id'))
+    if cid is not None:
+        c.con.execute('INSERT OR IGNORE INTO project_messages(project_id,message_id) SELECT ?, m.id FROM messages m '
+                      'WHERE m.id IN (SELECT value FROM json_each((SELECT mids FROM project_candidates WHERE id=?)))', (pid, cid))
+        c.con.execute('DELETE FROM project_candidates WHERE id=?', (cid,))
+    c.con.commit()
+    return {'id': pid}
+
+
+@router.patch('/projects/{project_id}')
+def project_edit(project_id: int, body: dict = Body(...), c: Ctx = Depends(ctx)):
+    _project(c, project_id)
+    if 'name' in body:
+        c.con.execute('UPDATE projects SET name=? WHERE id=?', (_project_name(c, body, project_id), project_id))
+    if 'note' in body:
+        c.con.execute('UPDATE projects SET note=? WHERE id=?', (str(body['note'] or '')[:2000], project_id))
+    c.con.commit()
+    return {'ok': True}
+
+
+@router.delete('/projects/{project_id}')
+def project_delete(project_id: int, c: Ctx = Depends(ctx)):
+    """Projeyi siler; iletiler silinmez, yalnız projeyle bağları kalkar."""
+    c.con.execute('DELETE FROM projects WHERE id=?', (project_id,))
+    c.con.commit()
+    return {'ok': True}
+
+
+@router.post('/projects/{project_id}/messages')
+def project_messages_set(project_id: int, body: dict = Body(...), c: Ctx = Depends(ctx)):
+    """İletileri projeye ekler; remove: true ile projeden çıkarır."""
+    _project(c, project_id)
+    ids = _ids(body)
+    if body.get('remove'):
+        c.con.execute(f'DELETE FROM project_messages WHERE project_id=? AND message_id IN ({_marks(ids)})', [project_id] + ids)
+    else:
+        c.con.execute(f'INSERT OR IGNORE INTO project_messages(project_id,message_id) SELECT ?, id FROM messages WHERE id IN ({_marks(ids)})', [project_id] + ids)
+    c.con.commit()
+    return {'ok': True}
+
+
+@router.post('/projects/candidates/scan')
+def project_scan(c: Ctx = Depends(ctx)):
+    """Bütün iletilerin konu başlıklarını proje adı adayları için tarar (yalnız kullanıcı isteyince)."""
+    projects.start(c.uid)
+    return {'job': projects.job_state(c.uid)}
+
+
+@router.delete('/projects/candidates/{candidate_id}')
+def project_candidate_dismiss(candidate_id: int, c: Ctx = Depends(ctx)):
+    """Adayı reddeder; sonraki taramalarda yeniden önerilmez."""
+    c.con.execute("UPDATE project_candidates SET dismissed=1, mids='[]', samples='[]' WHERE id=?", (candidate_id,))
     c.con.commit()
     return {'ok': True}
 

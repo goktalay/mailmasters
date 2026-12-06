@@ -9,6 +9,8 @@ Mastertool ailesinin bir üyesidir; üyelik ve giriş [mastertool.download](http
 - **İçe aktarma sihirbazı**: hesap eklenince tüm klasörler ve iletiler indirilir, sonrasında kendiliğinden eşitlenir
 - **Hesaplar görünümü**: her adresin altında sağlayıcıdaki klasörler ağaç şeklinde
 - **Klasörler görünümü**: sağlayıcıdan bağımsız, iç içe kendi klasörleriniz; iletiler taşınabilir
+- **Projeler görünümü**: kendi projeleriniz; iletiler sürükleyerek ya da "Projeye ekle" ile bağlanır (bir ileti birden çok projede olabilir).
+  "Proje adaylarını tara" düğmesi bütün konu başlıklarından yinelenen proje adlarını aday olarak listeler (`app/projects.py`; sunucuda, kurallarla).
 - **Kişiler görünümü**: rehber, gruplar, birden çok adresi tek kişiye bağlama, iletileri kişiye göre görme
 - **Dosyalar görünümü**: tüm ekler tek listede, kendi dosya klasörlerinize taşınabilir
 - **Takvim**: gün / hafta / ay / yıl; iletiyi takvime koyma ve uyarı kurma

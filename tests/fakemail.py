@@ -324,12 +324,30 @@ def seed_agenda(world):
         box.add(make(frm, to, subj, text, None, now - 900 - n * 60, atts, msgid=f'<seed-agenda-{n}@ornek.test>'), flags=['\\Seen'], date=now - 900 - n * 60)
 
 
+def seed_projects(world):
+    """Konu başlığında proje adı geçen yazışmalar (proje adayı denemesi)."""
+    now = time.time()
+    inbox, sent = world.boxes['INBOX'], world.boxes['Sent']
+    items = [
+        (inbox, 'Mehmet Demir <mehmet@firma.test>', 'Kule Residence Projesi - keşif notları'), (sent, None, 'Re: Kule Residence Projesi - keşif notları'),
+        (inbox, 'Can Öztürk <can@firma.test>', 'Kule Residence Projesi teklif revizyonu'), (inbox, 'Mehmet Demir <mehmet@firma.test>', 'Kule Residence Projesi hakediş'),
+        (inbox, 'Zeynep Kaya <zeynep@ajans.test>', '[ATLAS] sprint planı'), (inbox, 'Zeynep Kaya <zeynep@ajans.test>', '[ATLAS] demo hazırlığı'),
+        (sent, None, 'ATLAS - bütçe onayı'), (inbox, 'Ayşe Yılmaz <ayse@ornek.test>', 'ATLAS - test sonuçları'),
+        (inbox, 'Bülten <newsletter@magaza.test>', '[FIRSAT] dev indirim'), (inbox, 'Bülten <newsletter@magaza.test>', '[FIRSAT] son gün'),
+    ]
+    for n, (box, frm, subj) in enumerate(items):
+        to = world.user if frm else 'mehmet@firma.test, zeynep@ajans.test, ayse@ornek.test, can@firma.test'
+        box.add(make(frm or f'Demo <{world.user}>', to, subj, f'{subj} ile ilgili yazışma.', None, now - 5000 - n * 300, msgid=f'<seed-proj-{n}@ornek.test>'),
+                flags=['\\Seen'], date=now - 5000 - n * 300)
+
+
 if __name__ == '__main__':
     import os
     import sys
     w = World()
     seed(w)
     seed_agenda(w)
+    seed_projects(w)
     if len(sys.argv) > 1:                                   # python -m tests.fakemail <klasör>: klasördeki dosyalar ek olarak gelir (ön izleme denemesi)
         files = [(n, 'application/octet-stream', open(os.path.join(sys.argv[1], n), 'rb').read()) for n in sorted(os.listdir(sys.argv[1]))]
         w.boxes['INBOX'].add(make('Zeynep Kaya <zeynep@ajans.test>', w.user, 'Örnek dosyalar', 'Dosyalar ekte.', None, time.time(), files,

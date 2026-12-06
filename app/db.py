@@ -88,8 +88,18 @@ ALTER TABLE events ADD COLUMN kind TEXT DEFAULT '';          -- 'meeting' | 'pay
 ALTER TABLE messages ADD COLUMN agenda_scan INT DEFAULT 0;   -- ileti takvim önerileri için tarandı
 CREATE INDEX events_message ON events(message_id);
 """,
+    5: """
+CREATE TABLE projects(id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT DEFAULT '', created INT);
+CREATE TABLE project_messages(
+  project_id INT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, message_id INT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  PRIMARY KEY(project_id, message_id));
+CREATE INDEX project_messages_message ON project_messages(message_id);
+CREATE TABLE project_candidates(                             -- konu başlıklarından bulunan aday adlar; dismissed=1: kullanıcı reddetti, yeniden önerilmez
+  id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, name TEXT NOT NULL, n INT DEFAULT 0, threads INT DEFAULT 0, people INT DEFAULT 0,
+  first INT, last INT, score REAL DEFAULT 0, mids TEXT DEFAULT '[]', samples TEXT DEFAULT '[]', dismissed INT DEFAULT 0, created INT);
+""",
 }
-USER_VERSION = 4
+USER_VERSION = 5
 
 _init_lock = threading.Lock()
 _ready = set()
