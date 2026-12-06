@@ -70,8 +70,20 @@ CREATE TABLE events(
 CREATE INDEX events_start ON events(start);
 CREATE VIRTUAL TABLE msg_fts USING fts5(subject, sender, recipients, body, files, tokenize='unicode61 remove_diacritics 2');
 """
-USER_MIGRATIONS = {2: 'CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value BLOB);'}     # sürüm → o sürüme getiren betik
-USER_VERSION = 2
+USER_MIGRATIONS = {                                        # sürüm → o sürüme getiren betik
+    2: 'CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value BLOB);',
+    3: """
+ALTER TABLE messages ADD COLUMN origin_ip TEXT;             -- NULL: henüz bakılmadı; '': bulunamadı
+ALTER TABLE messages ADD COLUMN origin_kind TEXT DEFAULT ''; -- 'sender' | 'provider'
+ALTER TABLE messages ADD COLUMN geo_scan INT DEFAULT 0;      -- metin ve fotoğraflar konum için tarandı
+CREATE TABLE places(
+  id INTEGER PRIMARY KEY, message_id INT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+  lat REAL NOT NULL, lon REAL NOT NULL, label TEXT DEFAULT '', attachment_id INT, taken INT);
+CREATE INDEX places_message ON places(message_id);
+CREATE INDEX messages_origin ON messages(origin_ip);
+""",
+}
+USER_VERSION = 3
 
 _init_lock = threading.Lock()
 _ready = set()

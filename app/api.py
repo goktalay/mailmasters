@@ -11,7 +11,7 @@ from urllib.parse import quote as urlquote
 from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
 
-from . import config, preview, providers, security, smtpc, status, store, sync
+from . import config, geo, preview, providers, security, smtpc, status, store, sync
 from . import db as dbm
 from .errors import Err
 from .imapc import Imap, ImapError
@@ -265,6 +265,54 @@ def server_status(c: Ctx = Depends(ctx)):
     }
     out['features'] = {'office': bool(preview.soffice()), 'ai': bool(config.AI_KEY or c.con.execute("SELECT 1 FROM settings WHERE key='ai_key'").fetchone())}
     return out
+
+
+# ---- harita ------------------------------------------------------------------------------------
+
+MAP_LIMIT = 6000
+
+
+@router.get('/map')
+def map_points(request: Request, c: Ctx = Depends(ctx)):
+    """Haritadaki noktalar. kind: photo (fotoğraf GPS'i), link (metindeki konum), ip (iletinin geldiği IP; quality: sender | provider)."""
+    p = request.query_params
+    w, a = ['m.deleted=0', 'm.draft=0'], []
+    if _int(p.get('account')) is not None:
+        w.append('m.account_id=?')
+        a.append(int(p['account']))
+    if _int(p.get('date_from')) is not None:
+        w.append('m.date>=?')
+        a.append(int(p['date_from']))
+    if _int(p.get('date_to')) is not None:
+        w.append('m.date<?')
+        a.append(int(p['date_to']))
+    where = ' AND '.join(w)
+    cols = 'm.id mid, m.subject, m.from_name, m.from_addr, m.date'
+    points = []
+    for r in c.con.execute(f'SELECT {cols}, x.kind, x.lat, x.lon, x.label, x.attachment_id, x.taken FROM places x JOIN messages m ON m.id=x.message_id '
+                           f'WHERE {where} ORDER BY m.date DESC LIMIT ?', a + [MAP_LIMIT]):
+        points.append({'kind': r['kind'], 'lat': r['lat'], 'lon': r['lon'], 'label': r['label'], 'attachment_id': r['attachment_id'], 'taken': r['taken'],
+                       'message_id': r['mid'], 'subject': r['subject'], 'from': r['from_name'] or r['from_addr'], 'date': r['date']})
+    info = geo.geoip_info()
+    if info['ready']:
+        for r in c.con.execute(f"SELECT {cols}, m.origin_ip, m.origin_kind FROM messages m WHERE {where} AND m.outgoing=0 AND m.origin_ip!='' "
+                               f'ORDER BY m.date DESC LIMIT ?', a + [MAP_LIMIT]):
+            g = geo.lookup(r['origin_ip'])
+            if g:
+                points.append({'kind': 'ip', 'quality': r['origin_kind'] or 'sender', 'lat': g['lat'], 'lon': g['lon'],
+                               'label': ', '.join(x for x in (g['city'], g['country']) if x), 'ip': r['origin_ip'],
+                               'message_id': r['mid'], 'subject': r['subject'], 'from': r['from_name'] or r['from_addr'], 'date': r['date']})
+    content, heads = geo.pending(c.con)
+    with_ip = c.con.execute("SELECT COUNT(*) FROM messages WHERE origin_ip!='' AND deleted=0").fetchone()[0]
+    return {'points': points, 'geoip': info, 'pending': {'content': content, 'headers': heads}, 'with_ip': with_ip, 'job': geo.job_state(c.uid),
+            'tiles': config.MAP_TILES, 'attribution': config.MAP_ATTRIBUTION}
+
+
+@router.post('/map/scan')
+def map_scan(c: Ctx = Depends(ctx)):
+    """Eski iletileri konum için tarar: metin ve fotoğraflar veritabanından, geliş IP'si için yalnız başlıklar posta sunucusundan."""
+    geo.start(c.uid)
+    return {'job': geo.job_state(c.uid)}
 
 
 # ---- ağaçlar -----------------------------------------------------------------------------------

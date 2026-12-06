@@ -1,6 +1,7 @@
 """Testler ve yerel geliştirme için küçük sahte IMAP + SMTP sunucusu (şifresiz, yalnız 127.0.0.1).
 Elle çalıştırma: python -m tests.fakemail  →  IMAP 127.0.0.1:1143, SMTP 127.0.0.1:1025, kullanıcı demo@ornek.test / parola 'demo'."""
 import re
+import struct
 import socketserver
 import threading
 import time
@@ -31,8 +32,12 @@ class World:
             self.boxes[name] = Mailbox(name, flags)
 
 
-def make(frm, to, subject, text, html=None, date=None, attachments=(), msgid=None, inline=None):
+def make(frm, to, subject, text, html=None, date=None, attachments=(), msgid=None, inline=None, received=(), origin_ip=None):
     m = EmailMessage()
+    for line in received:                                       # en üstteki en son sunucu, en alttaki iletinin yola çıktığı yer
+        m['Received'] = line
+    if origin_ip:
+        m['X-Originating-IP'] = f'[{origin_ip}]'
     m['From'], m['To'], m['Subject'] = frm, to, subject
     m['Date'] = format_datetime(datetime.fromtimestamp(date or time.time(), timezone.utc))
     m['Message-ID'] = msgid or f'<{abs(hash((frm, subject, date)))}@ornek.test>'
@@ -122,7 +127,17 @@ class ImapHandler(socketserver.StreamRequestHandler):
             elif cmd == 'UID FETCH':
                 for m in _uidset(a[0], box):
                     seq = box.msgs.index(m) + 1
-                    if 'BODY.PEEK[]' in a[1]:
+                    if 'HEADER.FIELDS' in a[1]:
+                        head = m['raw'].split(b'\r\n\r\n', 1)[0].split(b'\n\n', 1)[0]
+                        keep, on = [], False
+                        for line in head.splitlines():
+                            if line[:1] not in (b' ', b'\t'):
+                                on = line.split(b':', 1)[0].upper() in (b'RECEIVED', b'X-ORIGINATING-IP')
+                            if on:
+                                keep.append(line)
+                        part = b'\r\n'.join(keep) + b'\r\n\r\n'
+                        self.send(f'* {seq} FETCH (UID {m["uid"]} BODY[HEADER.FIELDS (RECEIVED)] {{{len(part)}}}\r\n'.encode() + part + b')\r\n')
+                    elif 'BODY.PEEK[]' in a[1]:
                         self.send(f'* {seq} FETCH (UID {m["uid"]} BODY[] {{{len(m["raw"])}}}\r\n'.encode() + m['raw'] + b')\r\n')
                     else:
                         t = time.gmtime(m['date'])
@@ -218,6 +233,46 @@ PNG = bytes.fromhex('89504e470d0a1a0a0000000d49484452000000010000000108060000001
                     '00c9fe92ef0000000049454e44ae426082')
 
 
+JPEG = bytes.fromhex(
+    'ffd8ffe000104a46494600010100000100010000ffe201d84943435f50524f46494c45000101000001c800000000043000006d6e74725247422058595a2007e00001000100000000000061'
+    '637370000000000000000000000000000000000000000000000000000000010000f6d6000100000000d32d0000000000000000000000000000000000000000000000000000000000000000'
+    '000000000000000000000000000000000000000964657363000000f0000000247258595a00000114000000146758595a00000128000000146258595a0000013c0000001477747074000001'
+    '5000000014725452430000016400000028675452430000016400000028625452430000016400000028637072740000018c0000003c6d6c756300000000000000010000000c656e55530000'
+    '00080000001c007300520047004258595a200000000000006fa2000038f50000039058595a2000000000000062990000b785000018da58595a2000000000000024a000000f840000b6cf58'
+    '595a20000000000000f6d6000100000000d32d706172610000000000040000000266660000f2a700000d59000013d000000a5b00000000000000006d6c756300000000000000010000000c'
+    '656e5553000000200000001c0047006f006f0067006c006500200049006e0063002e00200032003000310036ffdb0043000d090a0b0a080d0b0a0b0e0e0d0f13201513121213271c1e1720'
+    '2e2931302e292d2c333a4a3e333646372c2d405741464c4e525352323e5a615a50604a51524fffdb0043010e0e0e131113261515264f352d354f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f'
+    '4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4fffc00011080020003003012200021101031101ffc400190000020301000000000000000000000000010204'
+    '050603ffc4002010010002020201050000000000000000000100020304051141062131a1f0ffc400190100020301000000000000000000000000020401030506ffc4001911010101010101'
+    '00000000000000000000010200031104ffda000c03010002110311003f00b2588b0ac459b81b9489c162d297cb90c78eadaf67a00ed605963e9ed8c3afca56d9ed5a96ab5adadf03fbb934'
+    'b32a6738c1540e8bb7c76eea63326c60b528f9ec4fa90566eb9ddad7c5c567ae4bd17251295efdd7c3306b07e6eb5d67da33d7c48af0d39622c2b39ac30d991382c4585622cb03351382c4'
+    '585622c30cd44effd9')
+
+
+def jpeg_gps(lat, lon, when='2026:11:20 14:30:00'):
+    """Konum (EXIF GPS) ve çekim tarihi taşıyan küçük bir JPEG."""
+    def dms(v):
+        v = abs(v)
+        d, m = int(v), int((v - int(v)) * 60)
+        return struct.pack('>IIIIII', d, 1, m, 1, round((v - d - m / 60) * 3600 * 10000), 10000)
+    stamp = when.encode() + b'\x00'
+    # IFD0 (2 kayıt) @8 → 38; tarih @38 (20) → 58; GPS IFD (4 kayıt) @58 → 112; enlem @112, boylam @136
+    ifd0 = struct.pack('>H', 2) + struct.pack('>HHII', 0x0132, 2, 20, 38) + struct.pack('>HHII', 0x8825, 4, 1, 58) + struct.pack('>I', 0)
+    gps = (struct.pack('>H', 4) + struct.pack('>HHI4s', 1, 2, 2, b'N\x00\x00\x00' if lat >= 0 else b'S\x00\x00\x00') + struct.pack('>HHII', 2, 5, 3, 112)
+           + struct.pack('>HHI4s', 3, 2, 2, b'E\x00\x00\x00' if lon >= 0 else b'W\x00\x00\x00') + struct.pack('>HHII', 4, 5, 3, 136) + struct.pack('>I', 0))
+    tiff = b'MM\x00\x2a' + struct.pack('>I', 8) + ifd0 + stamp + gps + dms(lat) + dms(lon)
+    app1 = b'Exif\x00\x00' + tiff
+    return JPEG[:2] + b'\xff\xe1' + struct.pack('>H', len(app1) + 2) + app1 + JPEG[2:]
+
+
+# Konum örnekleri: IP'ler MaxMind'in herkese açık deneme veritabanındaki adreslerdir (GeoIP2-City-Test.mmdb)
+ROUTES = [
+    (['from mx.firma.test (mx.firma.test [10.0.0.5]) by mx.ornek.test; x', 'from [192.168.1.20] (unknown [81.2.69.142]) by mx.firma.test; x'], None),
+    (['from mail-ed1.google.com (mail-ed1.google.com [216.160.83.56]) by mx.ornek.test; x'], None),
+    (['from smtp.ajans.test (smtp.ajans.test [10.1.1.1]) by mx.ornek.test; x'], '89.160.20.112'),
+]
+
+
 def seed(world, n=40):
     """Örnek Türkçe iletiler (yerel deneme için)."""
     now = time.time()
@@ -235,8 +290,14 @@ def seed(world, n=40):
         if i % 6 == 2:
             atts.append((f'fotograf-{i}.png', 'image/png', PNG))
         html = f'<p>Merhaba,</p><p><b>{subj}</b> ile ilgili ayrıntılar aşağıda.</p><ul><li>Madde bir</li><li>Madde iki</li></ul><p>İyi çalışmalar,<br>{name}</p>'
-        inbox.add(make(f'{name} <{addr}>', world.user, subj, f'Merhaba,\n\n{subj} ile ilgili ayrıntılar aşağıda.\n\nİyi çalışmalar,\n{name}',
-                       html, now - i * 7200 - 600, atts, msgid=f'<seed-{i}@ornek.test>'),
+        extra = ''
+        if i % 10 == 3:
+            atts.append((f'saha-{i}.jpg', 'image/jpeg', jpeg_gps(41.0256 + i / 1000, 28.9741 + i / 1000)))
+        if i % 10 == 6:
+            extra = f'\n\nBuluşma yeri: https://www.google.com/maps/place/Kizilay/@39.92{i:02d}77,32.8541,17z'
+        received, origin_ip = ROUTES[i % len(ROUTES)] if i % 2 == 0 else ((), None)
+        inbox.add(make(f'{name} <{addr}>', world.user, subj, f'Merhaba,\n\n{subj} ile ilgili ayrıntılar aşağıda.{extra}\n\nİyi çalışmalar,\n{name}',
+                       html, now - i * 7200 - 600, atts, msgid=f'<seed-{i}@ornek.test>', received=received, origin_ip=origin_ip),
                   flags=['\\Seen'] if i % 3 else [], date=now - i * 7200 - 600)
     world.boxes['Projeler'].add(make('Zeynep Kaya <zeynep@ajans.test>', world.user, 'Logo çalışması', 'Logo ekte.', None, now - 86400 * 3,
                                      [('logo.png', 'image/png', PNG)], msgid='<seed-p1@ornek.test>'), date=now - 86400 * 3)

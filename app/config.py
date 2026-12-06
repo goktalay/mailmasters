@@ -28,6 +28,11 @@ MAX_SEND_BYTES = 25 * 1024 * 1024
 MAX_BODY_CHARS = 2_000_000
 NET_TIMEOUT_S = 30
 
+# Harita: IP konum veritabanı (MMDB; deploy.sh DB-IP City Lite indirir) ve harita karolarının adresi
+GEOIP_DB = Path(os.environ.get('MM_GEOIP_DB', str(DATA_DIR / 'geoip' / 'city.mmdb')))
+MAP_TILES = os.environ.get('MM_MAP_TILES', 'https://tile.openstreetmap.org/{z}/{x}/{y}.png').strip()
+MAP_ATTRIBUTION = os.environ.get('MM_MAP_ATTRIBUTION', '© OpenStreetMap katkıcıları').strip()
+
 # AI (Claude): sunucu anahtarı yoksa her kullanıcı kendi Anthropic API anahtarını AI ayarlarından girer
 AI_KEY = os.environ.get('MM_ANTHROPIC_API_KEY', '').strip()
 AI_MODEL = os.environ.get('MM_AI_MODEL', 'claude-opus-5-5').strip()

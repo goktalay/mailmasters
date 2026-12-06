@@ -237,6 +237,22 @@ class Imap:
                 out[int(u.group(1))] = item[1]
         return out
 
+    def headers(self, uids):
+        """{uid: yalnız yol başlıkları (Received, X-Originating-IP...)} — ileti gövdesi indirilmez"""
+        out = {}
+        if not uids:
+            return out
+        data = self._ok(self.m.uid('FETCH', ','.join(map(str, uids)), '(UID BODY.PEEK[HEADER.FIELDS (RECEIVED X-ORIGINATING-IP X-SENDER-IP X-SOURCE-IP)])'), 'FETCH')
+        for i, item in enumerate(data):
+            if not isinstance(item, tuple):
+                continue
+            u = _UID.search(item[0])
+            if not u and i + 1 < len(data) and isinstance(data[i + 1], bytes):
+                u = _UID.search(data[i + 1])
+            if u:
+                out[int(u.group(1))] = item[1]
+        return out
+
     def set_flag(self, path, uid, flag, on):
         self.select(path, readonly=False)
         self._ok(self.m.uid('STORE', str(int(uid)), '+FLAGS.SILENT' if on else '-FLAGS.SILENT', f'({flag})'), 'STORE')

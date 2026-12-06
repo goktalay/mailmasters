@@ -12,6 +12,9 @@ Mastertool ailesinin bir üyesidir; üyelik ve giriş [mastertool.download](http
 - **Kişiler görünümü**: rehber, gruplar, birden çok adresi tek kişiye bağlama, iletileri kişiye göre görme
 - **Dosyalar görünümü**: tüm ekler tek listede, kendi dosya klasörlerinize taşınabilir
 - **Takvim**: gün / hafta / ay / yıl; iletiyi takvime koyma ve uyarı kurma
+- **Harita**: iletinin gönderildiği IP'nin şehri, ileti içindeki harita bağlantıları / koordinatlar ve ekli fotoğrafların GPS konumu
+  harita üzerinde; konumlar sunucuda çıkarılır (`app/geo.py`), IP yerel DB-IP City Lite dosyasından bulunur, dışarıya yalnız harita
+  karosu isteği gider (`MM_MAP_TILES`). IP konumu şehir düzeyinde ve yaklaşıktır.
 - **Arama**: iletiler, kişiler, dosyalar ve takvimde tek kutudan arama (Türkçe harf duyarsız)
 - Okunmuş/okunmamış, yıldız, ekli ve tarih süzgeçleri; ileti yazma, yanıtlama, iletme, taslak, imza
 - Koyu/açık tema, telefon düzeni

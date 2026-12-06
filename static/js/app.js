@@ -7,12 +7,13 @@ import { openMessage } from './mailpane.js';
 import { $, fail, h, icon, menu, splitter, store, toast } from './ui.js';
 import { initStatusbar } from './statusbar.js';
 import { aiView } from './ai.js';
+import { mapView } from './map.js';
 import { accountsView, contactsView, filesView, foldersView, searchView } from './views.js';
 import { contactDialog, eventDialog } from './wizard.js';
 
 const VIEWS = [
   ['accounts', 'Hesaplar', 'mail', accountsView], ['folders', 'Klasörler', 'folder', foldersView], ['contacts', 'Kişiler', 'users', contactsView],
-  ['files', 'Dosyalar', 'file', filesView], ['calendar', 'Takvim', 'calendar', calendarView], ['search', 'Arama', 'search', searchView], ['ai', 'AI', 'spark', aiView],
+  ['files', 'Dosyalar', 'file', filesView], ['calendar', 'Takvim', 'calendar', calendarView], ['map', 'Harita', 'pin', mapView], ['search', 'Arama', 'search', searchView], ['ai', 'AI', 'spark', aiView],
 ];
 const app = $('#app');
 let statusbar = null, user = null, view = null, viewName = '', accountsCache = null, changeTimer = 0, changeFull = false, pollTimer = 0;

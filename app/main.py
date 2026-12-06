@@ -3,6 +3,7 @@ import hashlib
 import logging
 import secrets
 import time
+from urllib.parse import urlsplit
 from contextlib import asynccontextmanager
 
 import httpx
@@ -15,7 +16,10 @@ from . import db as dbm
 from .errors import Err
 
 COOKIE = config.COOKIE
-CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+# harita karoları: tarayıcı yalnız görüntüleri ister (ör. https://tile.openstreetmap.org); {s} alt alan adı kalıbı *. olarak izinlenir
+_tiles = urlsplit(config.MAP_TILES.replace('{s}.', '*.'))
+TILES_ORIGIN = f'{_tiles.scheme}://{_tiles.netloc}' if _tiles.scheme == 'https' and _tiles.netloc else ''
+CSP = (f"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: {TILES_ORIGIN}; "
        f"connect-src 'self' blob: {config.MT_URL}; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 # 3B çekirdeği (static/js/occt-worker.js, Web Worker): OpenCascade bağlayıcısı kod üretir; izin yalnız bu betiğin politikasındadır
 CSP_OCCT = "default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"

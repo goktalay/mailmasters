@@ -106,6 +106,29 @@ office_kur() {
   log "LibreOffice kuruldu"
 }
 
+# ---- IP konum veritabanı (Harita görünümü) ---------------------------------------------------
+# İletinin gönderildiği IP'nin şehri sunucuda, yerel dosyadan bulunur (IP dışarı sorulmaz). DB-IP City Lite (CC BY 4.0) ayda bir
+# yenilenir; indirilemezse yayın bozulmaz, haritada yalnız ileti ve fotoğraf konumları görünür. Atlamak için: MM_SKIP_GEOIP=1
+geoip_kur() {
+  [ "${MM_SKIP_GEOIP:-0}" = 1 ] && return 0
+  local data hedef tmp ay url
+  data=$(grep -E '^MM_DATA_DIR=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"'"'" || true)
+  data="${data:-${MM_DATA_DIR:-/opt/hepgo/mailmasters-data}}"
+  hedef="${MM_GEOIP_DB:-$data/geoip/city.mmdb}"
+  if [ -s "$hedef" ] && [ -z "$(find "$hedef" -mtime +40 2>/dev/null)" ]; then return 0; fi
+  mkdir -p "$(dirname "$hedef")"; tmp="$hedef.new"
+  for ay in "$(date +%Y-%m)" "$(date -d "$(date +%Y-%m-15) -1 month" +%Y-%m)"; do
+    url="https://download.db-ip.com/free/dbip-city-lite-$ay.mmdb.gz"
+    if curl -fsSL --max-time 600 "$url" 2>>"$LOG" | gunzip -c > "$tmp" 2>>"$LOG" \
+       && [ "$(stat -c %s "$tmp")" -gt 10000000 ] && grep -qa 'MaxMind.com' "$tmp"; then
+      chmod 644 "$tmp"; mv -f "$tmp" "$hedef"; chmod 755 "$(dirname "$hedef")"
+      log "IP konum veritabanı kuruldu ($ay, $(du -h "$hedef" | cut -f1))"; return 0
+    fi
+    rm -f "$tmp"
+  done
+  log "UYARI: IP konum veritabanı indirilemedi (bkz. $LOG); haritada gönderim konumu gösterilmeyecek"
+}
+
 # ---- yeniden başlat + sağlık --------------------------------------------------------
 saglik() {
   local i
@@ -118,6 +141,7 @@ saglik() {
 systemctl restart "$SERVICE" || true
 if saglik; then
   log "TAMAM: $V yayında (önceki: ${ONCEKI_V:-yok})"
+  geoip_kur || true
   office_kur || true
   exit 0
 fi

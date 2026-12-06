@@ -4,6 +4,7 @@ import json
 import re
 
 from . import db as dbm
+from . import geo
 from .mailparse import parse
 
 _TOKEN = re.compile(r'[\w@.\-]+', re.U)
@@ -46,6 +47,9 @@ def add_message(con, account_id, raw, *, seen=0, flagged=0, draft=0, outgoing=0,
         con.execute('INSERT OR IGNORE INTO blobs(sha,data,size) VALUES(?,?,?)', (sha, a['data'], len(a['data'])))
         con.execute('INSERT INTO attachments(message_id,filename,mime,size,sha,cid,inline) VALUES(?,?,?,?,?,?,?)',
                     (mid, a['filename'][:255], a['mime'], len(a['data']), sha, a['cid'], a['inline']))
+    ip, ip_kind = ('', '') if outgoing or draft else geo.origin(raw)
+    con.execute('UPDATE messages SET origin_ip=?, origin_kind=? WHERE id=?', (ip, ip_kind, mid))
+    geo.scan_message(con, mid, p['text'], p['html'])
     recipients = ' '.join(f'{n} {a}' for n, a in p['to'] + p['cc'] + bcc)
     con.execute('INSERT INTO msg_fts(rowid,subject,sender,recipients,body,files) VALUES(?,?,?,?,?,?)',
                 (mid, p['subject'], f"{p['from_name']} {p['from_addr']}", recipients, p['text'][:200_000], ' '.join(a['filename'] for a in files)))

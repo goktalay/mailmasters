@@ -385,8 +385,10 @@ export function searchView(ctx) {
   }
   function drawTree() {
     const recent = JSON.parse(sessionStorage.getItem('mm.recent') || '[]');
-    tree.replaceChildren(treeHead('Arama'), recent.length
-      ? h('ul', {}, recent.map(q => h('li', {}, h('div', { class: 'node', onclick: () => { ctx.pane('list'); run(q); } }, icon('search'), h('span', { class: 'label' }, q)))))
+    const keep = list => { sessionStorage.setItem('mm.recent', JSON.stringify(list)); drawTree(); };
+    tree.replaceChildren(h('div', { class: 'tree-head' }, h('h2', {}, 'Arama'), recent.length ? iconBtn('trash', 'Arama geçmişini temizle', () => keep([])) : null), recent.length
+      ? h('ul', {}, recent.map(q => h('li', {}, h('div', { class: 'node', title: q, onclick: () => { ctx.pane('list'); run(q); } }, icon('search'), h('span', { class: 'label' }, q),
+        iconBtn('close', 'Bu aramayı geçmişten sil', e => { e.stopPropagation(); keep(recent.filter(x => x !== q)); }, 'more')))))
       : h('div', { class: 'tree-empty' }, 'Konu, gönderen, alıcı, ileti metni ve ek adlarında arama yapılır. Türkçe harfler olmadan da yazabilirsiniz.'));
   }
   input.addEventListener('input', () => { clearTimeout(input.t); input.t = setTimeout(() => run(), 300); });

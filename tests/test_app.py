@@ -238,12 +238,12 @@ class Flow(unittest.TestCase):
 
     def test_07_files(self):
         files = self.c.get('/api/attachments').json()
-        self.assertEqual(files['total'], 11 + 8 + 1)
+        self.assertEqual(files['total'], 11 + 8 + 1 + 5)                      # pdf + png + logo + konumlu fotoğraflar
         f = self.c.post('/api/folders', headers=H, json={'kind': 'file', 'name': 'Teklifler'}).json()['id']
         pdfs = [x['id'] for x in self.c.get('/api/attachments', params={'type': 'application/pdf'}).json()['files']]
         self.c.patch('/api/attachments', headers=H, json={'ids': pdfs, 'folder_id': f})
         self.assertEqual(self.c.get('/api/attachments', params={'folder': f}).json()['total'], 11)
-        self.assertEqual(self.c.get('/api/attachments', params={'folder': 'none'}).json()['total'], 9)
+        self.assertEqual(self.c.get('/api/attachments', params={'folder': 'none'}).json()['total'], 9 + 5)
         self.assertEqual(self.c.get('/api/tree/folders', params={'kind': 'file'}).json()['folders'][0]['count'], 11)
 
     def test_07a_preview(self):
@@ -313,6 +313,58 @@ class Flow(unittest.TestCase):
         self.assertNotIn('hostname', json.dumps(st))
         anon = TestClient(app)
         self.assertEqual(anon.get('/api/status').status_code, 401)
+
+    def test_07bc_map(self):
+        from unittest import mock
+        from app import db, geo
+        cities = {'81.2.69.142': ('London', 51.5142, -0.0931), '216.160.83.56': ('Milton', 47.2513, -122.3149), '89.160.20.112': ('Linköping', 58.4167, 15.6167)}
+        look = lambda ip: {'lat': cities[ip][1], 'lon': cities[ip][2], 'city': cities[ip][0], 'country': ''} if ip in cities else None  # noqa: E731
+        r = self.c.get('/api/map').json()                        # IP veritabanı yokken: yalnız fotoğraf ve bağlantı noktaları
+        self.assertFalse(r['geoip']['ready'])
+        self.assertEqual({p['kind'] for p in r['points']}, {'photo', 'link'})
+        photos = [p for p in r['points'] if p['kind'] == 'photo']
+        self.assertEqual(len(photos), 5)
+        self.assertTrue(all(41.0 < p['lat'] < 41.1 and 28.9 < p['lon'] < 29.1 and p['attachment_id'] and p['taken'] for p in photos))
+        links = [p for p in r['points'] if p['kind'] == 'link']
+        self.assertEqual(len(links), 4)
+        self.assertTrue(all(39.92 < p['lat'] < 39.93 and p['lon'] == 32.8541 for p in links))
+        self.assertEqual(r['pending'], {'content': 0, 'headers': 0})          # yeni indirilen iletiler içe aktarılırken taranır
+        with mock.patch.object(geo, 'lookup', look), mock.patch.object(geo, 'geoip_info', lambda: {'ready': True, 'built': 1}):
+            ips = [p for p in self.c.get('/api/map').json()['points'] if p['kind'] == 'ip']
+        self.assertEqual({(p['label'], p['quality']) for p in ips}, {('London', 'sender'), ('Milton', 'provider'), ('Linköping', 'sender')})
+        self.assertEqual(len(ips), r['with_ip'])
+        self.assertGreaterEqual(len(ips), 20)
+        # geriye dönük tarama: sonuçları sil, yeniden taransın (IP için yalnız başlıklar sunucudan okunur)
+        con = db.user_db(self.uid())
+        before = con.execute("SELECT id, origin_ip, origin_kind FROM messages ORDER BY id").fetchall()
+        con.execute('UPDATE messages SET origin_ip=NULL, origin_kind=\'\', geo_scan=0')
+        con.execute('DELETE FROM places')
+        con.commit()
+        self.assertEqual(self.c.get('/api/map').json()['points'], [])
+        self.assertEqual(self.c.post('/api/map/scan', headers=H).json()['job']['state'], 'running')
+        self.assertTrue(wait(lambda: self.c.get('/api/map').json()['job']['state'] == 'done'))
+        after = con.execute("SELECT id, origin_ip, origin_kind FROM messages ORDER BY id").fetchall()
+        con.close()
+        self.assertEqual([tuple(x) for x in after if x[1]], [tuple(x) for x in before if x[1]])
+        again = self.c.get('/api/map').json()
+        self.assertEqual(again['pending'], {'content': 0, 'headers': 0})
+        self.assertEqual(sorted((p['kind'], p['lat'], p['lon']) for p in again['points']), sorted((p['kind'], p['lat'], p['lon']) for p in r['points']))
+        self.assertEqual(self.c.post('/api/map/scan').status_code, 403)
+
+    def test_geo_extractors(self):
+        from app import geo
+        self.assertEqual(geo.exif_gps(fakemail.jpeg_gps(-33.8688, -70.65))[:2], (-33.8688, -70.65))
+        self.assertIsNone(geo.exif_gps(fakemail.JPEG))
+        self.assertIsNone(geo.exif_gps(b'\xff\xd8\xff\xe1\x00\x10Exif\x00\x00MM\x00*\xff\xff\xff\xff'))    # bozuk EXIF çökertmez
+        got = geo.links('fiyat 12.50, 30.25; sürüm 1.2345.6; yer 41.008240, 28.978359', '<a href="https://www.openstreetmap.org/?mlat=38.4237&amp;mlon=27.1428">x</a> '
+                        'https://yandex.com.tr/maps/?ll=32.859741,39.933363&z=12 https://maps.google.com/?q=0.0,0.0 https://maps.google.com/?q=95.1234,10.1234')
+        self.assertEqual([(a, b) for a, b, _ in got], [(38.4237, 27.1428), (39.933363, 32.859741), (41.00824, 28.978359)])
+        mk = lambda rec, ip=None: geo.origin(fakemail.make('a@b.c', 'd@e.f', 's', 't', received=rec, origin_ip=ip))  # noqa: E731
+        self.assertEqual(mk(['from a (a [10.0.0.1]) by b; x', 'from [192.168.1.2] (x [81.2.69.142]) by a; x']), ('81.2.69.142', 'sender'))
+        self.assertEqual(mk(['from mail.google.com (mail.google.com [216.160.83.56]) by b; x']), ('216.160.83.56', 'provider'))
+        self.assertEqual(mk(['from a (a [10.0.0.1]) by b; x']), ('', ''))                     # yalnız iç ağ adresi: konum yok
+        self.assertEqual(mk(['from a (a [216.160.83.56]) by b; x'], '89.160.20.112'), ('89.160.20.112', 'sender'))
+        self.assertIsNone(geo.lookup('81.2.69.142'))                                         # veritabanı yokken
 
     def test_07c_ai(self):
         from types import SimpleNamespace as NS

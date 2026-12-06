@@ -33,6 +33,8 @@ const P = {
   list: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
   spark: '<path d="M11 3l1.9 5.1L18 10l-5.1 1.9L11 17l-1.9-5.1L4 10l5.1-1.9z"/><path d="M18.5 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
   expand: '<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>',
+  pin: '<path d="M12 21s-6.5-6.2-6.5-11a6.5 6.5 0 0 1 13 0c0 4.800-6.5 11-6.500 11z"/><circle cx="12" cy="10" r="2.4"/>',
+  image: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4.500 17 4.500-4 3.500 3 3-2.500 4 3.500"/>',
   panel: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/>',
   split: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15"/>',
   server: '<rect x="4" y="4" width="16" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="16" height="6.5" rx="1.5"/><path d="M7.5 7.3h.01M7.5 16.8h.01M11 7.3h5M11 16.8h5"/>',
@@ -84,7 +86,7 @@ export function toast(text, kind = '', action = null) {
   setTimeout(() => t.remove(), action ? 12000 : 4500);
 }
 
-export const fail = e => toast(e?.message || 'Bir şeyler ters gitti', 'err');
+export const fail = e => { if (e && !e.code) console.error(e); toast(e?.message || 'Bir şeyler ters gitti', 'err'); };
 
 /** Pencere açar. build(close) gövde öğelerini döndürür; buttons: [{label, cls, fn(close)}]. */
 export function modal({ title, body, buttons = [], wide = false, flush = false, onClose = null }) {
