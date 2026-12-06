@@ -15,6 +15,13 @@ Mastertool ailesinin bir üyesidir; üyelik ve giriş [mastertool.download](http
 - **Arama**: iletiler, kişiler, dosyalar ve takvimde tek kutudan arama (Türkçe harf duyarsız)
 - Okunmuş/okunmamış, yıldız, ekli ve tarih süzgeçleri; ileti yazma, yanıtlama, iletme, taslak, imza
 - Koyu/açık tema, telefon düzeni
+- **Her türe ön izleme**: görsel, PDF, ses, video, metin; Office belgeleri (docx, xlsx, pptx, odt…) sunucudaki LibreOffice ile PDF'e çevrilir
+  (dosya dışarı gönderilmez; LibreOffice yoksa düz metin); STEP / IGES / BREP / STL / OBJ / PLY / glTF / 3MF modelleri three.js ile döndürülür;
+  zip / tar arşivlerinin içeriği listelenir; tanınmayan dosyanın ilk baytları gösterilir (`app/preview.py`, `static/js/preview*.js`).
+- **Paneller**: yan panel, ileti listesi ve dosya ön izlemesi sürüklenerek boyutlanır (çift tık: varsayılan), yan panel ve okuma paneli kapatılabilir.
+  Klasörlerde, listelerde ve seçimlerde ileti sayısının yanında toplam boyut görünür.
+- **Durum çubuğu**: sunucu yanıt süresi, eşitleme, depolama / kota, işlemci ve bellek; üzerine gelince son 10 dakikanın grafiği açılır
+  (`app/status.py`, `static/js/statusbar.js`; yalnız oturum açmış kullanıcıya, makine adı / IP verilmez).
 - **AI**: tüm iletiler hakkında düz dille soru sorulur; Claude iletilerde arar, okur ve kaynak göstererek yanıtlar (`app/ai.py`).
   Kullanıcı açmadan çalışmaz, yalnız okur, sohbetler diske yazılmaz. Anahtar: sunucuda `MM_ANTHROPIC_API_KEY` (herkes için)
   ya da her kullanıcının AI ayarlarından girdiği kendi Anthropic API anahtarı; model `MM_AI_MODEL` (varsayılan `claude-opus-5-5`).

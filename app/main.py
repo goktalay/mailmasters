@@ -2,6 +2,7 @@
 import hashlib
 import logging
 import secrets
+import time
 from contextlib import asynccontextmanager
 
 import httpx
@@ -9,13 +10,15 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import ai, api, config, sync
+from . import ai, api, config, status, sync
 from . import db as dbm
 from .errors import Err
 
 COOKIE = config.COOKIE
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
-       f"connect-src 'self' {config.MT_URL}; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+       f"connect-src 'self' blob: {config.MT_URL}; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+# 3B çekirdeği çerçevesi (static/occt-frame.html): OpenCascade bağlayıcısı kod üretir; izin yalnız bu çerçevededir
+CSP_OCCT = "default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'"
 HEADERS = {'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin',
            'Permissions-Policy': 'geolocation=(), camera=(), microphone=()'}
 
@@ -46,10 +49,13 @@ async def _guard(request: Request, call_next):
     path = request.url.path
     if path.startswith('/api/') and request.method not in ('GET', 'HEAD', 'OPTIONS') and request.headers.get('x-mm') != '1':
         return JSONResponse({'code': 'forbidden', 'message': 'İstek reddedildi'}, status_code=403)
+    t0 = time.perf_counter()
     resp = await call_next(request)
+    if path.startswith('/api/'):
+        status.count_request(time.perf_counter() - t0)
     for k, v in HEADERS.items():
         resp.headers.setdefault(k, v)
-    resp.headers.setdefault('Content-Security-Policy', CSP)
+    resp.headers.setdefault('Content-Security-Policy', CSP_OCCT if path == '/static/occt-frame.html' else CSP)
     if path.startswith('/api/'):
         resp.headers.setdefault('Cache-Control', 'no-store')
     elif path.startswith('/static/'):

@@ -3,7 +3,7 @@ import { get, patch, post, del } from './api.js';
 import { mailPane, moveFiles, moveMessages } from './mailpane.js';
 import { folderMenu, nest, pickFolder, renderTree } from './tree.js';
 import { openPreview, renderPreview } from './preview.js';
-import { $, ask, btn, confirmBox, drag, fail, fmtDate, fmtSize, h, icon, iconBtn, menu, sortBtn, sortRows, sortTh, store, toast } from './ui.js';
+import { $, ask, btn, confirmBox, drag, fail, fmtCount, fmtDate, fmtSize, h, icon, iconBtn, menu, sortBtn, sortRows, sortTh, splitter, store, toast } from './ui.js';
 import { accountSettings, accountWizard, jobError, ROLE } from './wizard.js';
 
 const fapi = { post, patch, del, fail, confirmBox };
@@ -35,7 +35,7 @@ export function accountsView(ctx) {
         }
         if (i === parts.length - 1) {
           Object.assign(node, {
-            label: f.role === 'inbox' ? 'Gelen Kutusu' : part, icon: ROLE_ICON[f.role] || 'folder', count: f.count, unread: f.unread, title: ROLE[f.role] || f.path,
+            label: f.role === 'inbox' ? 'Gelen Kutusu' : part, icon: ROLE_ICON[f.role] || 'folder', count: f.count, unread: f.unread, size: f.size, title: ROLE[f.role] || f.path,
             select: () => pick(node.key, { rfolder: f.id }, `${node.label} — ${acc.email}`),
           });
         }
@@ -48,12 +48,12 @@ export function accountsView(ctx) {
   function nodes() {
     const unread = data.reduce((n, a) => n + a.unread, 0);
     return [
-      { key: 'all', label: 'Tüm iletiler', icon: 'mail', unread, select: () => pick('all', {}, 'Tüm iletiler') },
+      { key: 'all', label: 'Tüm iletiler', icon: 'mail', unread, count: data.reduce((n, a) => n + a.total, 0), size: data.reduce((n, a) => n + a.size, 0), select: () => pick('all', {}, 'Tüm iletiler') },
       { key: 'starred', label: 'Yıldızlılar', icon: 'star', select: () => pick('starred', { box: 'flagged' }, 'Yıldızlılar') },
       ...data.map(a => {
         const running = a.job.state === 'running';
         return {
-          key: 'acc' + a.id, label: a.name || a.email, sub: a.name ? a.email : (a.setup_done ? '' : 'Kurulum tamamlanmadı'), icon: 'user', unread: a.unread,
+          key: 'acc' + a.id, label: a.name || a.email, sub: a.name ? a.email : (a.setup_done ? '' : 'Kurulum tamamlanmadı'), icon: 'user', unread: a.unread, count: a.total, size: a.size,
           spin: running, spinText: running && a.job.total ? `${a.job.done} / ${a.job.total} ileti` : 'Eşitleniyor',
           err: !running && a.last_error ? jobError(a.last_error) : null,
           select: () => a.setup_done ? pick('acc' + a.id, { account: a.id }, a.email) : accountWizard(ctx, a),
@@ -64,8 +64,8 @@ export function accountsView(ctx) {
           ],
           children: [
             ...folderNodes(a),
-            { key: `a${a.id}:drafts`, label: 'Taslaklar', icon: 'draft', count: a.drafts, select: () => pick(`a${a.id}:drafts`, { account: a.id, box: 'drafts' }, `Taslaklar — ${a.email}`) },
-            { key: `a${a.id}:trash`, label: 'Çöp kutusu', icon: 'trash', count: a.trash, select: () => pick(`a${a.id}:trash`, { account: a.id, box: 'trash' }, `Çöp kutusu — ${a.email}`) },
+            { key: `a${a.id}:drafts`, label: 'Taslaklar', icon: 'draft', count: a.drafts, size: a.drafts_size, select: () => pick(`a${a.id}:drafts`, { account: a.id, box: 'drafts' }, `Taslaklar — ${a.email}`) },
+            { key: `a${a.id}:trash`, label: 'Çöp kutusu', icon: 'trash', count: a.trash, size: a.trash_size, select: () => pick(`a${a.id}:trash`, { account: a.id, box: 'trash' }, `Çöp kutusu — ${a.email}`) },
           ],
         };
       }),
@@ -125,13 +125,13 @@ export function foldersView(ctx) {
     const t = await get('/tree/folders', { kind: 'mail' });
     const drop = id => ids => moveMessages(ids, ctx, id).then(() => pane.reload()).catch(fail);
     const toNode = f => ({
-      key: 'f' + f.id, label: f.name, icon: 'folder', count: f.count, unread: f.unread, accepts: 'msg', drop: drop(f.id),
+      key: 'f' + f.id, label: f.name, icon: 'folder', count: f.count, unread: f.unread, size: f.size, accepts: 'msg', drop: drop(f.id),
       select: () => pick('f' + f.id, { folder: f.id }, f.name), menu: () => folderMenu('mail', f, refreshTree, fapi), children: f.children.map(toNode),
     });
     tree.replaceChildren(treeHead('Klasörlerim', 'Yeni klasör', addFolder));
     renderTree(tree, [
-      { key: 'all', label: 'Tüm iletiler', icon: 'mail', count: t.all.count, select: () => pick('all', {}, 'Tüm iletiler') },
-      { key: 'none', label: 'Klasörsüz', icon: 'inbox', count: t.none.count, unread: t.none.unread, accepts: 'msg', drop: drop(null), select: () => pick('none', { folder: 'none' }, 'Klasörsüz iletiler') },
+      { key: 'all', label: 'Tüm iletiler', icon: 'mail', count: t.all.count, size: t.all.size, select: () => pick('all', {}, 'Tüm iletiler') },
+      { key: 'none', label: 'Klasörsüz', icon: 'inbox', count: t.none.count, unread: t.none.unread, size: t.none.size, accepts: 'msg', drop: drop(null), select: () => pick('none', { folder: 'none' }, 'Klasörsüz iletiler') },
       ...nest(t.folders).map(toNode),
     ], sel);
     if (!t.folders.length) {
@@ -184,10 +184,10 @@ export function contactsView(ctx) {
       const list = (await get('/addresses', { q: q.value, sort: sort.key, dir: sort.dir })).addresses;
       if (!list.length) { body.replaceChildren(h('div', { class: 'empty' }, 'Yazıştığınız tüm adresler rehberde ya da henüz ileti yok.')); return; }
       body.replaceChildren(h('table', { class: 'grid' },
-        h('thead', {}, h('tr', {}, sortTh('Adres', 'addr', sort, false, resort), sortTh('Ad', 'name', sort, false, resort, 'sub'), sortTh('İleti', 'count', sort, true, resort), h('th', {}))),
+        h('thead', {}, h('tr', {}, sortTh('Adres', 'addr', sort, false, resort), sortTh('Ad', 'name', sort, false, resort, 'sub'), sortTh('İleti', 'count', sort, true, resort), sortTh('Boyut', 'size', sort, true, resort), h('th', {}))),
         h('tbody', {}, list.map(a => h('tr', {},
           h('td', { class: 'name' }, h('a', { href: '#', onclick: e => { e.preventDefault(); content.replaceChildren(pane.el); pane.load({ addr: a.email }, a.email); } }, a.email)),
-          h('td', { class: 'sub' }, a.name), h('td', {}, a.count),
+          h('td', { class: 'sub' }, a.name), h('td', {}, fmtCount(a.count)), h('td', { style: 'white-space:nowrap' }, fmtSize(a.size)),
           h('td', { style: 'text-align:right;white-space:nowrap' },
             btn('Kişi oluştur', () => ctx.contactDialog({ name: a.name || a.email.split('@')[0], emails: [a.email] }), 'small', 'plus'), ' ',
             contacts.length ? btn('Kişiye ekle', e => menu(e.currentTarget, contacts.map(c => ({
@@ -203,7 +203,7 @@ export function contactsView(ctx) {
       { label: 'Yeni grup', icon: 'folder', fn: async () => { const name = await ask('Yeni grup', 'Grup adı'); if (name) { await post('/folders', { kind: 'contact', name }); refreshTree(); } } },
     ])));
     const person = c => ({
-      key: 'c' + c.id, label: c.name, icon: 'user', count: c.count, select: () => showContact(c),
+      key: 'c' + c.id, label: c.name, icon: 'user', count: c.count, size: c.size, select: () => showContact(c),
       menu: () => [
         { label: 'Düzenle', icon: 'pen', fn: () => ctx.contactDialog(c) },
         { label: 'Gruba taşı', icon: 'move', fn: async () => { const g = await pickFolder('contact', 'Kişiyi gruba taşı'); if (g !== undefined) { await patch('/contacts/' + c.id, { folder_id: g }); refreshTree(); } } },
@@ -255,14 +255,14 @@ export function filesView(ctx) {
   // Sağ panel: seçilen dosyanın ön izlemesi. Dar ekranda panel yerine pencere açılır.
   const stage = h('div', { class: 'preview-stage' }), sideName = h('b', { class: 'grow' }), sideSize = h('span', { class: 'muted' });
   const sideOpen = btn('İletiyi aç', () => ctx.openMessage(st.cur.message_id), 'small', 'mail'), sideDown = h('a', { class: 'icon-btn', title: 'İndir', 'aria-label': 'İndir' }, icon('download'));
-  const side = h('aside', { class: 'files-side', hidden: true },
+  const side = h('aside', { class: 'files-side', hidden: true }, splitter({ name: 'side-w', min: 320, max: 1400, side: 'l' }),
     h('div', { class: 'preview-bar' }, sideName, sideSize, sideOpen,
       btn('Ayrı aç', () => { const set = previewSet(st.cur); openPreview(set, set.indexOf(st.cur), ctx); }, 'small', 'expand'), sideDown,
       iconBtn('close', 'Ön izlemeyi kapat', () => closeSide())),
     stage);
   const previewSet = f => (st.sel.has(f.id) && st.sel.size > 1 ? st.files.filter(x => st.sel.has(x.id)) : st.files);
   const mark = () => body.querySelectorAll('tr[data-id]').forEach(tr => tr.classList.toggle('on', !!st.cur && Number(tr.dataset.id) === st.cur.id));
-  function closeSide() { st.cur = null; side.hidden = true; stage.replaceChildren(); mark(); }
+  function closeSide() { st.cur = null; side.hidden = true; stage.dispose?.(); stage.dispose = null; stage.replaceChildren(); mark(); }
   function view(f) {
     if (matchMedia('(max-width: 1000px)').matches) { const set = previewSet(f); openPreview(set, set.indexOf(f), ctx); return; }
     st.cur = f; side.hidden = false;
@@ -276,17 +276,18 @@ export function filesView(ctx) {
     chips.replaceChildren(...TYPES.map(([v, label]) => h('button', { type: 'button', class: 'chip' + (st.type === v ? ' on' : ''), onclick: () => { st.type = v; drawChips(); load(); } }, label)));
   }
   function drawBulk() {
-    bulk.replaceChildren(...(st.sel.size ? [btn(`${st.sel.size} dosyayı taşı`, async () => { try { if (await moveFiles([...st.sel], ctx)) load(); } catch (e) { fail(e); } }, 'small', 'move')] : []));
+    const picked = st.files.filter(f => st.sel.has(f.id)).reduce((n, f) => n + f.size, 0);
+    bulk.replaceChildren(...(st.sel.size ? [h('span', { class: 'muted', style: 'font-size:12px;white-space:nowrap' }, `${st.sel.size} seçili · ${fmtSize(picked)}`), btn(`${st.sel.size} dosyayı taşı`, async () => { try { if (await moveFiles([...st.sel], ctx)) load(); } catch (e) { fail(e); } }, 'small', 'move')] : []));
   }
   async function load(more = false) {
     try {
       const r = await get('/attachments', { folder: st.folder, type: st.type, q: st.q, limit: 100, offset: more ? st.files.length : 0, sort: st.sort.key, dir: st.sort.dir });
-      st.files = more ? st.files.concat(r.files) : r.files; st.total = r.total;
+      st.files = more ? st.files.concat(r.files) : r.files; st.total = r.total; st.size = r.size;
     } catch (e) { fail(e); return; }
     if (!more) st.sel.clear();
     if (st.cur && !(st.cur = st.files.find(x => x.id === st.cur.id))) closeSide();
     drawBulk();
-    titleEl.textContent = `${st.title} (${st.total})`;
+    titleEl.replaceChildren(st.title, h('small', {}, `${fmtCount(st.total)} dosya · ${fmtSize(st.size)}`));
     if (!st.files.length) { body.replaceChildren(h('div', { class: 'empty' }, icon('file'), 'Burada dosya yok')); return; }
     const resort = () => { store.set('sort.files', st.sort); load(); };
     const th = (label, key, desc, cls) => sortTh(label, key, st.sort, desc, resort, cls);
@@ -316,14 +317,14 @@ export function filesView(ctx) {
     const t = await get('/tree/folders', { kind: 'file' });
     const drop = id => ids => moveFiles(ids, ctx, id).then(() => load()).catch(fail);
     const toNode = f => ({
-      key: 'f' + f.id, label: f.name, icon: 'folder', count: f.count, accepts: 'file', drop: drop(f.id), select: () => pick('f' + f.id, f.id, f.name),
+      key: 'f' + f.id, label: f.name, icon: 'folder', count: f.count, size: f.size, accepts: 'file', drop: drop(f.id), select: () => pick('f' + f.id, f.id, f.name),
       menu: () => folderMenu('file', f, refreshTree, fapi), children: f.children.map(toNode),
     });
     const add = async () => { const name = await ask('Yeni dosya klasörü', 'Klasör adı'); if (name) { await post('/folders', { kind: 'file', name }); refreshTree(); } };
     tree.replaceChildren(treeHead('Dosyalar', 'Yeni klasör', add));
     renderTree(tree, [
-      { key: 'all', label: 'Tüm dosyalar', icon: 'file', count: t.all.count, select: () => pick('all', null, 'Tüm dosyalar') },
-      { key: 'none', label: 'Klasörsüz', icon: 'inbox', count: t.none.count, accepts: 'file', drop: drop(null), select: () => pick('none', 'none', 'Klasörsüz dosyalar') },
+      { key: 'all', label: 'Tüm dosyalar', icon: 'file', count: t.all.count, size: t.all.size, select: () => pick('all', null, 'Tüm dosyalar') },
+      { key: 'none', label: 'Klasörsüz', icon: 'inbox', count: t.none.count, size: t.none.size, accepts: 'file', drop: drop(null), select: () => pick('none', 'none', 'Klasörsüz dosyalar') },
       ...nest(t.folders).map(toNode),
     ], st.key);
     if (!t.folders.length) tree.append(h('div', { class: 'tree-empty' }, 'İletilerle gelen ekler burada toplanır. Klasör oluşturup dosyaları içine taşıyabilirsiniz.', btn('Yeni klasör', add, 'primary', 'plus')));

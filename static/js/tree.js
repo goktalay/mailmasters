@@ -1,6 +1,6 @@
 // Ağaç bileşeni (hesap/klasör/kişi ağaçları) ve klasör seçme penceresi.
 import { get, post } from './api.js';
-import { ask, drag, h, icon, iconBtn, menu, modal, store } from './ui.js';
+import { ask, drag, fmtCount, fmtSize, h, icon, iconBtn, menu, modal, store } from './ui.js';
 
 /** Düz klasör listesini (id, parent_id) iç içe yapıya çevirir. */
 export function nest(folders) {
@@ -24,7 +24,8 @@ export function renderTree(container, nodes, selectedKey) {
       h('span', { class: 'label' }, n.label, n.sub && h('small', {}, n.sub)),
       n.spin && h('span', { class: 'spin', title: n.spinText || 'Eşitleniyor' }),
       n.err && h('span', { class: 'state err', title: n.err }, '!'),
-      n.unread ? h('span', { class: 'badge' }, n.unread) : (n.count ? h('span', { class: 'count' }, n.count) : null),
+      n.size ? h('span', { class: 'size', title: `Toplam boyut: ${fmtSize(n.size)}` }, fmtSize(n.size)) : null,
+      n.unread ? h('span', { class: 'badge', title: `${fmtCount(n.unread)} okunmamış` + (n.count ? `, toplam ${fmtCount(n.count)}` : '') }, fmtCount(n.unread)) : (n.count ? h('span', { class: 'count', title: `${fmtCount(n.count)} öğe` }, fmtCount(n.count)) : null),
       n.menu && iconBtn('more', 'Seçenekler', e => { e.stopPropagation(); menu(e.currentTarget, n.menu()); }, 'more'));
     const sub = kids.length ? build(kids, depth + 1) : null;
     if (sub) sub.hidden = !isOpen;

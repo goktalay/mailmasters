@@ -11,7 +11,7 @@ from urllib.parse import quote as urlquote
 from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
 
-from . import config, providers, security, smtpc, store, sync
+from . import config, preview, providers, security, smtpc, status, store, sync
 from . import db as dbm
 from .errors import Err
 from .imapc import Imap, ImapError
@@ -35,6 +35,7 @@ INLINE_IMAGES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 # Ön izleme: tarayıcının kendi gösterebildiği türler. Uzantıdan da tanınır, çünkü ekler çoğu kez application/octet-stream gelir.
 PREVIEW_EXT = {
     'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'gif': 'image/gif', 'webp': 'image/webp', 'pdf': 'application/pdf',
+    'svg': 'image/svg+xml', 'bmp': 'image/bmp', 'ico': 'image/x-icon', 'avif': 'image/avif',      # SVG yalnız <img> içinde gösterilir: betik çalışmaz
     'mp3': 'audio/mpeg', 'wav': 'audio/wav', 'ogg': 'audio/ogg', 'm4a': 'audio/mp4', 'mp4': 'video/mp4', 'webm': 'video/webm'}
 PREVIEW_MIMES = set(PREVIEW_EXT.values())
 TEXT_EXT = {'txt', 'csv', 'tsv', 'log', 'md', 'json', 'xml', 'html', 'htm', 'svg', 'css', 'js', 'ini', 'yml', 'yaml', 'ics', 'vcf', 'eml', 'sql', 'py', 'sh'}
@@ -245,23 +246,48 @@ def jobs(c: Ctx = Depends(ctx)):
     return {'jobs': {str(r['id']): sync.job_state(c.uid, r['id']) for r in c.con.execute('SELECT id FROM accounts')}}
 
 
+@router.get('/status')
+def server_status(c: Ctx = Depends(ctx)):
+    """Durum çubuğu: sunucu ölçümleri + bu kullanıcının posta kutusu (depolama, sayılar, süren eşitlemeler)."""
+    out = status.snapshot()
+    try:
+        db_bytes = sum(p.stat().st_size for p in dbm.user_dir(c.uid).glob('mail.db*'))
+    except OSError:
+        db_bytes = 0
+    m = c.con.execute('SELECT COUNT(*), SUM(size), SUM(seen=0 AND deleted=0 AND draft=0) FROM messages').fetchone()
+    f = c.con.execute('SELECT COUNT(*), SUM(size) FROM attachments WHERE inline=0').fetchone()
+    acc = c.con.execute('SELECT COUNT(*), MAX(last_sync), SUM(last_error!=\'\') FROM accounts').fetchone()
+    jobs_now = [sync.job_state(c.uid, r['id']) for r in c.con.execute('SELECT id FROM accounts')]
+    out['mailbox'] = {
+        'db': db_bytes, 'quota': config.QUOTA_MB * 1024 * 1024, 'messages': m[0], 'messages_size': m[1] or 0, 'unread': m[2] or 0,
+        'files': f[0], 'files_size': f[1] or 0, 'accounts': acc[0], 'last_sync': acc[1], 'errors': acc[2] or 0,
+        'syncing': sum(1 for j in jobs_now if j.get('state') == 'running'), 'sync_interval': config.SYNC_INTERVAL_S,
+    }
+    out['features'] = {'office': bool(preview.soffice()), 'ai': bool(config.AI_KEY or c.con.execute("SELECT 1 FROM settings WHERE key='ai_key'").fetchone())}
+    return out
+
+
 # ---- ağaçlar -----------------------------------------------------------------------------------
 
 @router.get('/tree/accounts')
 def tree_accounts(c: Ctx = Depends(ctx)):
-    counts = {r['rfolder_id']: (r['n'], r['unread']) for r in c.con.execute(
-        'SELECT l.rfolder_id, COUNT(*) n, SUM(m.seen=0) unread FROM msg_loc l JOIN messages m ON m.id=l.message_id '
+    counts = {r['rfolder_id']: (r['n'], r['unread'], r['size'] or 0) for r in c.con.execute(
+        'SELECT l.rfolder_id, COUNT(*) n, SUM(m.seen=0) unread, SUM(m.size) size FROM msg_loc l JOIN messages m ON m.id=l.message_id '
         'WHERE m.deleted=0 AND m.draft=0 GROUP BY l.rfolder_id')}
     per_acc = {r['account_id']: r for r in c.con.execute(
         'SELECT account_id, SUM(seen=0 AND deleted=0 AND draft=0) unread, SUM(draft=1 AND deleted=0) drafts, SUM(deleted=1) trash, '
-        'SUM(deleted=0 AND draft=0) total FROM messages GROUP BY account_id')}
+        'SUM(deleted=0 AND draft=0) total, SUM(CASE WHEN deleted=0 AND draft=0 THEN size END) size, '
+        'SUM(CASE WHEN draft=1 AND deleted=0 THEN size END) drafts_size, SUM(CASE WHEN deleted=1 THEN size END) trash_size FROM messages GROUP BY account_id')}
     out = []
     for a in c.con.execute('SELECT * FROM accounts ORDER BY id'):
         pub = _account_public(c, a)
         stat = per_acc.get(a['id'])
         pub.update(unread=(stat['unread'] or 0) if stat else 0, drafts=(stat['drafts'] or 0) if stat else 0,
-                   trash=(stat['trash'] or 0) if stat else 0, total=(stat['total'] or 0) if stat else 0)
-        pub['folders'] = [{**f, 'count': counts.get(f['id'], (0, 0))[0], 'unread': counts.get(f['id'], (0, 0))[1] or 0}
+                   trash=(stat['trash'] or 0) if stat else 0, total=(stat['total'] or 0) if stat else 0,
+                   size=(stat['size'] or 0) if stat else 0, drafts_size=(stat['drafts_size'] or 0) if stat else 0,
+                   trash_size=(stat['trash_size'] or 0) if stat else 0)
+        pub['folders'] = [{**f, 'count': counts.get(f['id'], (0, 0, 0))[0], 'unread': counts.get(f['id'], (0, 0, 0))[1] or 0,
+                           'size': counts.get(f['id'], (0, 0, 0))[2]}
                           for f in _folders_public(c, a['id']) if f['selected']]
         out.append(pub)
     return {'accounts': out}
@@ -272,19 +298,19 @@ def tree_folders(kind: str, c: Ctx = Depends(ctx)):
     if kind not in KINDS:
         raise Err(422, 'invalid', 'Geçersiz tür')
     if kind == 'mail':
-        counts = {r[0]: (r[1], r[2] or 0) for r in c.con.execute(
-            'SELECT folder_id, COUNT(*), SUM(seen=0) FROM messages WHERE deleted=0 AND draft=0 GROUP BY folder_id')}
+        counts = {r[0]: (r[1], r[2] or 0, r[3] or 0) for r in c.con.execute(
+            'SELECT folder_id, COUNT(*), SUM(seen=0), SUM(size) FROM messages WHERE deleted=0 AND draft=0 GROUP BY folder_id')}
     elif kind == 'file':
-        counts = {r[0]: (r[1], 0) for r in c.con.execute(
-            'SELECT a.folder_id, COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.inline=0 AND m.deleted=0 GROUP BY a.folder_id')}
+        counts = {r[0]: (r[1], 0, r[2] or 0) for r in c.con.execute(
+            'SELECT a.folder_id, COUNT(*), SUM(a.size) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.inline=0 AND m.deleted=0 GROUP BY a.folder_id')}
     else:
-        counts = {r[0]: (r[1], 0) for r in c.con.execute('SELECT folder_id, COUNT(*) FROM contacts GROUP BY folder_id')}
-    folders = [{'id': f['id'], 'parent_id': f['parent_id'], 'name': f['name'], 'count': counts.get(f['id'], (0, 0))[0],
-                'unread': counts.get(f['id'], (0, 0))[1]}
+        counts = {r[0]: (r[1], 0, 0) for r in c.con.execute('SELECT folder_id, COUNT(*) FROM contacts GROUP BY folder_id')}
+    folders = [{'id': f['id'], 'parent_id': f['parent_id'], 'name': f['name'], 'count': counts.get(f['id'], (0, 0, 0))[0],
+                'unread': counts.get(f['id'], (0, 0, 0))[1], 'size': counts.get(f['id'], (0, 0, 0))[2]}
                for f in c.con.execute('SELECT * FROM folders WHERE kind=? ORDER BY name COLLATE NOCASE', (kind,))]
-    none = counts.get(None, (0, 0))
-    return {'folders': folders, 'none': {'count': none[0], 'unread': none[1]},
-            'all': {'count': sum(v[0] for v in counts.values()), 'unread': sum(v[1] for v in counts.values())}}
+    none = counts.get(None, (0, 0, 0))
+    return {'folders': folders, 'none': {'count': none[0], 'unread': none[1], 'size': none[2]},
+            'all': {'count': sum(v[0] for v in counts.values()), 'unread': sum(v[1] for v in counts.values()), 'size': sum(v[2] for v in counts.values())}}
 
 
 def _folder(c, folder_id, kind):
@@ -339,7 +365,7 @@ def folder_delete(folder_id: int, c: Ctx = Depends(ctx)):
 # ---- iletiler ----------------------------------------------------------------------------------
 
 LIST_COLS = ('m.id, m.account_id, m.subject, m.from_name, m.from_addr, m.to_addrs, m.date, m.seen, m.flagged, m.has_att, m.snippet, '
-             'm.folder_id, m.draft, m.outgoing, m.deleted')
+             'm.folder_id, m.draft, m.outgoing, m.deleted, m.size')
 
 
 def _row(r):
@@ -413,7 +439,7 @@ _WHO = "COALESCE(NULLIF(m.from_name,''), m.from_addr) COLLATE NOCASE"
 MSG_SORT = {'date': ('m.date', True), 'from': (_WHO, False), 'subject': ('m.subject COLLATE NOCASE', False), 'size': ('m.size', True)}
 FILE_SORT = {'date': ('m.date', True), 'name': ('a.filename COLLATE NOCASE', False), 'size': ('a.size', True), 'from': (_WHO, False),
              'subject': ('m.subject COLLATE NOCASE', False)}
-ADDR_SORT = {'count': ('n', True), 'addr': ('x.addr', False), 'name': ("COALESCE(name,'') COLLATE NOCASE", False)}
+ADDR_SORT = {'count': ('n', True), 'size': ('size', True), 'addr': ('x.addr', False), 'name': ("COALESCE(name,'') COLLATE NOCASE", False)}
 
 
 @router.get('/messages')
@@ -422,10 +448,10 @@ def messages(request: Request, c: Ctx = Depends(ctx)):
     where, args = _where(c, p)
     limit = max(1, min(_int(p.get('limit'), 50), 200))
     offset = max(0, _int(p.get('offset'), 0))
-    total = c.con.execute(f'SELECT COUNT(*), SUM(m.seen=0) FROM messages m WHERE {where}', args).fetchone()
+    total = c.con.execute(f'SELECT COUNT(*), SUM(m.seen=0), SUM(m.size) FROM messages m WHERE {where}', args).fetchone()
     rows = c.con.execute(f'SELECT {LIST_COLS} FROM messages m WHERE {where} ORDER BY {_order(p, MSG_SORT, "date")}, m.id DESC LIMIT ? OFFSET ?',
                          args + [limit, offset]).fetchall()
-    return {'messages': [_row(r) for r in rows], 'total': total[0], 'unread': total[1] or 0}
+    return {'messages': [_row(r) for r in rows], 'total': total[0], 'unread': total[1] or 0, 'size': total[2] or 0}
 
 
 def _message(c, message_id):
@@ -537,11 +563,11 @@ def attachments(request: Request, c: Ctx = Depends(ctx)):
     limit = max(1, min(_int(p.get('limit'), 100), 300))
     offset = max(0, _int(p.get('offset'), 0))
     where = ' AND '.join(w)
-    total = c.con.execute(f'SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE {where}', a).fetchone()[0]
+    total, size = c.con.execute(f'SELECT COUNT(*), SUM(a.size) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE {where}', a).fetchone()
     rows = c.con.execute(
         f'SELECT a.id, a.filename, a.mime, a.size, a.folder_id, a.message_id, m.subject, m.from_name, m.from_addr, m.date '
         f'FROM attachments a JOIN messages m ON m.id=a.message_id WHERE {where} ORDER BY {_order(p, FILE_SORT, "date")}, a.id DESC LIMIT ? OFFSET ?', a + [limit, offset])
-    return {'files': [dict(r) for r in rows], 'total': total}
+    return {'files': [dict(r) for r in rows], 'total': total, 'size': size or 0}
 
 
 @router.get('/attachments/{att_id}/download')
@@ -554,13 +580,53 @@ def attachment_download(att_id: int, inline: int = 0, c: Ctx = Depends(ctx)):
     if mime == 'application/pdf' and not data.startswith(b'%PDF-'):
         mime = None
     name = f"filename*=UTF-8''{urlquote(r['filename'] or 'dosya')}"
-    if mime == 'application/pdf':     # tarayıcının PDF görüntüleyicisi sandbox altında açılmaz; yalnız kendi sayfamız çerçeveleyebilir
-        return Response(data, media_type=mime, headers={
-            'Content-Disposition': 'inline; ' + name, 'Content-Security-Policy': "frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
-            'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'private, max-age=3600'})
+    if mime == 'application/pdf':
+        return _pdf(data, name)
     return Response(data, media_type=mime or 'application/octet-stream', headers={
         'Content-Disposition': f"{'inline' if mime else 'attachment'}; {name}",
         'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'private, max-age=3600'})
+
+
+def _pdf(data, name):
+    """Satır içi PDF: tarayıcının görüntüleyicisi sandbox altında açılmaz; yalnız kendi sayfamız çerçeveleyebilir."""
+    return Response(data, media_type='application/pdf', headers={
+        'Content-Disposition': 'inline; ' + name, 'Content-Security-Policy': "frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+        'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'private, max-age=3600'})
+
+
+def _att(c, att_id, cols='a.filename, a.mime, a.size, a.sha, b.data'):
+    r = c.con.execute(f'SELECT {cols} FROM attachments a JOIN blobs b ON b.sha=a.sha WHERE a.id=?', (att_id,)).fetchone()
+    if not r:
+        raise Err(404, 'not_found', 'Dosya bulunamadı')
+    return r
+
+
+@router.get('/attachments/{att_id}/pdf')
+def attachment_pdf(att_id: int, c: Ctx = Depends(ctx)):
+    """Office belgesi, sunum, tablo ve çizimlerin PDF'e çevrilmiş ön izlemesi (sunucudaki LibreOffice)."""
+    r = _att(c, att_id)
+    pdf = preview.office_pdf(r['sha'], bytes(r['data']), _ext(r['filename']))
+    if pdf is None:
+        raise Err(415, 'no_preview', 'Bu belge PDF\'e çevrilemedi')
+    return _pdf(pdf, f"filename*=UTF-8''{urlquote((r['filename'] or 'belge') + '.pdf')}")
+
+
+@router.get('/attachments/{att_id}/entries')
+def attachment_entries(att_id: int, c: Ctx = Depends(ctx)):
+    """Arşivin (zip, tar, gz…) içindeki dosyaların listesi; hiçbir şey açılmaz ya da çalıştırılmaz."""
+    r = _att(c, att_id)
+    out = preview.archive_entries(bytes(r['data']), _ext(r['filename']))
+    if out is None:
+        raise Err(415, 'no_preview', 'Bu arşiv okunamadı')
+    return out
+
+
+@router.get('/attachments/{att_id}/raw')
+def attachment_raw(att_id: int, c: Ctx = Depends(ctx)):
+    """Başka ön izlemesi olmayan dosyalar için: tür tahmini, ilk baytlar ve içindeki okunabilir metin."""
+    r = _att(c, att_id)
+    data = bytes(r['data'])
+    return {'kind': preview.describe(data), 'mime': r['mime'], 'size': r['size'], 'hex': preview.hexdump(data), 'strings': preview.strings(data)}
 
 
 @router.get('/attachments/{att_id}/text')
@@ -569,6 +635,11 @@ def attachment_text(att_id: int, c: Ctx = Depends(ctx)):
     r = c.con.execute('SELECT a.filename, a.mime, a.size, b.data FROM attachments a JOIN blobs b ON b.sha=a.sha WHERE a.id=?', (att_id,)).fetchone()
     if not r:
         raise Err(404, 'not_found', 'Dosya bulunamadı')
+    if _ext(r['filename']) in preview.OFFICE_EXT:                     # LibreOffice yokken: belgenin düz metni
+        text = preview.office_text(bytes(r['data']), _ext(r['filename']))
+        if not text:
+            raise Err(415, 'no_preview', 'Bu belgeden metin çıkarılamadı')
+        return {'text': text[:TEXT_PREVIEW_MAX], 'truncated': len(text) > TEXT_PREVIEW_MAX}
     if not (r['mime'].startswith('text/') or r['mime'] in ('application/json', 'application/xml') or _ext(r['filename']) in TEXT_EXT):
         raise Err(415, 'no_preview', 'Bu dosya türü için ön izleme yok')
     data = bytes(r['data'][:TEXT_PREVIEW_MAX])
@@ -597,13 +668,15 @@ def attachments_edit(body: dict = Body(...), c: Ctx = Depends(ctx)):
 @router.get('/contacts')
 def contacts(c: Ctx = Depends(ctx)):
     emails = {}
-    for r in c.con.execute('SELECT e.contact_id, e.email, (SELECT COUNT(DISTINCT message_id) FROM msg_addr WHERE addr=e.email) n FROM contact_emails e ORDER BY e.email'):
-        emails.setdefault(r['contact_id'], []).append({'email': r['email'], 'count': r['n']})
+    for r in c.con.execute(
+            'SELECT e.contact_id, e.email, (SELECT COUNT(DISTINCT message_id) FROM msg_addr WHERE addr=e.email) n, '
+            '(SELECT SUM(size) FROM messages WHERE id IN (SELECT message_id FROM msg_addr WHERE addr=e.email)) size FROM contact_emails e ORDER BY e.email'):
+        emails.setdefault(r['contact_id'], []).append({'email': r['email'], 'count': r['n'], 'size': r['size'] or 0})
     out = []
     for r in c.con.execute('SELECT * FROM contacts ORDER BY name COLLATE NOCASE'):
         es = emails.get(r['id'], [])
         out.append({'id': r['id'], 'name': r['name'], 'note': r['note'], 'folder_id': r['folder_id'], 'emails': es,
-                    'count': sum(e['count'] for e in es)})
+                    'count': sum(e['count'] for e in es), 'size': sum(e['size'] for e in es)})
     return {'contacts': out}
 
 
@@ -614,10 +687,10 @@ def addresses(request: Request, q: str = '', c: Ctx = Depends(ctx)):
     if q.strip():
         w, a = 'AND x.addr LIKE ?', ['%' + q.strip().lower().replace('%', '') + '%']
     rows = c.con.execute(
-        "SELECT x.addr, COUNT(DISTINCT x.message_id) n, (SELECT from_name FROM messages WHERE from_addr=x.addr AND from_name!='' LIMIT 1) name "
-        'FROM msg_addr x WHERE x.addr NOT IN (SELECT email FROM contact_emails) AND x.addr NOT IN (SELECT email FROM accounts) '
-        f'{w} GROUP BY x.addr ORDER BY {_order(request.query_params, ADDR_SORT, "count")}, x.addr LIMIT 300', a)
-    return {'addresses': [{'email': r['addr'], 'count': r['n'], 'name': r['name'] or ''} for r in rows]}
+        "SELECT x.addr, COUNT(*) n, SUM(m.size) size, (SELECT from_name FROM messages WHERE from_addr=x.addr AND from_name!='' LIMIT 1) name "
+        'FROM (SELECT DISTINCT x.addr, x.message_id FROM msg_addr x WHERE x.addr NOT IN (SELECT email FROM contact_emails) '
+        f'AND x.addr NOT IN (SELECT email FROM accounts) {w}) x JOIN messages m ON m.id=x.message_id GROUP BY x.addr ORDER BY {_order(request.query_params, ADDR_SORT, "count")}, x.addr LIMIT 300', a)
+    return {'addresses': [{'email': r['addr'], 'count': r['n'], 'size': r['size'] or 0, 'name': r['name'] or ''} for r in rows]}
 
 
 def _contact(c, contact_id):

@@ -10,7 +10,7 @@ os.environ.update(MM_DATA_DIR=_tmp, MM_DEV_LOGIN='1', MM_ALLOW_PRIVATE_HOSTS='1'
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import ai, imapc, mailparse, security, store, sync  # noqa: E402
+from app import ai, imapc, mailparse, preview, security, store, sync  # noqa: E402
 from app.main import app  # noqa: E402
 from tests import fakemail  # noqa: E402
 
@@ -58,6 +58,48 @@ class Units(unittest.TestCase):
         self.assertEqual(providers.from_mx('x', lambda d: ['sirket-com-tr.mail.protection.outlook.com']), 'outlook')
         self.assertIsNone(providers.from_mx('x', lambda d: ['mail.sirket.com.tr']))
         self.assertIsNone(providers.from_mx('x', lambda d: 1 / 0))
+
+    def test_preview_conversions(self):
+        import io
+        import tarfile
+        import zipfile
+
+        def zipped(files):
+            b = io.BytesIO()
+            with zipfile.ZipFile(b, 'w') as z:
+                for name, data in files.items():
+                    z.writestr(name, data)
+            return b.getvalue()
+        w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        docx = zipped({'[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>',
+                       '_rels/.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+                       'word/document.xml': f'<w:document {w}><w:body><w:p><w:r><w:t>Sözleşme </w:t></w:r><w:r><w:t>taslağı</w:t></w:r></w:p><w:p><w:r><w:t>İkinci paragraf</w:t></w:r></w:p></w:body></w:document>'})
+        self.assertEqual(preview.office_text(docx, 'docx'), 'Sözleşme taslağı\n\nİkinci paragraf')
+        a = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+        self.assertEqual(preview.office_text(zipped({'ppt/slides/slide2.xml': f'<s {a}><a:p><a:r><a:t>İki</a:t></a:r></a:p></s>',
+                                                     'ppt/slides/slide1.xml': f'<s {a}><a:p><a:r><a:t>Bir</a:t></a:r></a:p></s>'}), 'pptx'),
+                         '— Slayt 1 —\nBir\n\n— Slayt 2 —\nİki')
+        xlsx = zipped({'xl/sharedStrings.xml': '<sst><si><t>Ürün</t></si><si><t>Kalem</t></si></sst>',
+                       'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c t="s"><v>0</v></c><c><v>12.5</v></c></row><row><c t="s"><v>1</v></c><c><v>3</v></c></row></sheetData></worksheet>'})
+        self.assertEqual(preview.office_text(xlsx, 'xlsx'), '— Sayfa 1 —\nÜrün\t12.5\nKalem\t3')
+        self.assertIsNone(preview.office_text(b'zip degil', 'docx'))
+        z = preview.archive_entries(zipped({'a/b.txt': 'x' * 10, 'c.bin': b'12'}), 'zip')
+        self.assertEqual((z['total'], z['entries'][0]), (2, {'name': 'a/b.txt', 'size': 10, 'dir': False}))
+        t = io.BytesIO()
+        with tarfile.open(fileobj=t, mode='w:gz') as tar:
+            info = tarfile.TarInfo('klasor/not.txt')
+            info.size = 3
+            tar.addfile(info, io.BytesIO(b'abc'))
+        self.assertEqual(preview.archive_entries(t.getvalue(), 'tgz')['entries'], [{'name': 'klasor/not.txt', 'size': 3, 'dir': False}])
+        self.assertIsNone(preview.archive_entries(b'bozuk', 'zip'))
+        self.assertEqual(preview.describe(b'Rar!\x1a\x07'), 'RAR arşivi')
+        self.assertTrue(preview.hexdump(b'MZ\x90\x00abc').startswith('00000000  4d 5a 90 00 61 62 63'))
+        self.assertEqual(preview.strings(b'\x00\x01Merhaba d\xc3\xbcnya\x00\x02kisa\x00'), ['Merhaba dünya'])
+        self.assertIsNone(preview.office_pdf('../../etc', b'x', 'docx'))                 # sha yalnız onaltılık olabilir
+        if preview.soffice():
+            pdf = preview.office_pdf('ab' * 16, docx, 'docx')
+            self.assertTrue(pdf and pdf.startswith(b'%PDF-'))
+            self.assertEqual(preview.office_pdf('ab' * 16, b'artik onbellekten', 'docx'), pdf)
 
     def test_seal_and_hosts(self):
         self.assertEqual(security.unseal(security.seal('gizli parola')), 'gizli parola')
@@ -216,6 +258,12 @@ class Flow(unittest.TestCase):
         self.assertIn('sandbox', r.headers['content-security-policy'])
         self.assertEqual(self.c.get(f"/api/attachments/{pdf['id']}/text").status_code, 415)
         self.assertEqual(self.c.get('/api/attachments/999999/text').status_code, 404)
+        raw = self.c.get(f"/api/attachments/{pdf['id']}/raw").json()
+        self.assertEqual((raw['kind'], raw['hex'][:24]), ('PDF belgesi', '00000000  25 50 44 46 2d'))
+        self.assertEqual(self.c.get(f"/api/attachments/{pdf['id']}/entries").status_code, 415)
+        self.assertEqual(self.c.get(f"/api/attachments/{pdf['id']}/pdf").status_code, 415)
+        self.assertNotIn('unsafe-eval', self.c.get('/').headers['content-security-policy'])            # kod üretme izni yalnız 3B çekirdeği çerçevesinde
+        self.assertIn("'unsafe-eval'", self.c.get('/static/occt-frame.html').headers['content-security-policy'])
 
     def test_07b_sorting(self):
         def col(path, key, field, **q):
@@ -234,6 +282,37 @@ class Flow(unittest.TestCase):
         addrs = col('/api/addresses', 'addr', 'email')
         self.assertEqual(addrs, sorted(addrs))
         self.assertEqual(col('/api/addresses', 'addr', 'email', dir='desc'), addrs[::-1])
+
+    def test_07bb_sizes_and_status(self):
+        r = self.c.get('/api/messages', params={'limit': 200}).json()
+        self.assertGreater(r['size'], 0)
+        self.assertGreaterEqual(r['size'], sum(m['size'] for m in r['messages']))           # toplam, sayfadaki iletilerden küçük olamaz
+        self.assertTrue(all(m['size'] > 0 for m in r['messages']))
+        accs = self.c.get('/api/tree/accounts').json()['accounts']
+        self.assertEqual(sum(a['size'] for a in accs), r['size'])
+        self.assertTrue(any(f['size'] > 0 for a in accs for f in a['folders']))
+        t = self.c.get('/api/tree/folders', params={'kind': 'mail'}).json()
+        self.assertEqual(t['all']['size'], r['size'])
+        self.assertEqual(t['all']['size'], t['none']['size'] + sum(f['size'] for f in t['folders']))
+        files = self.c.get('/api/attachments', params={'limit': 300}).json()
+        self.assertEqual(files['size'], sum(f['size'] for f in files['files']))
+        self.assertEqual(self.c.get('/api/tree/folders', params={'kind': 'file'}).json()['all']['size'], files['size'])
+        addrs = self.c.get('/api/addresses', params={'sort': 'size'}).json()['addresses']
+        self.assertEqual([x['size'] for x in addrs], sorted((x['size'] for x in addrs), reverse=True))
+        self.assertTrue(all(x['size'] > 0 and x['count'] > 0 for x in addrs))
+        st = self.c.get('/api/status').json()
+        self.assertEqual(st['version'], self.c.get('/api/meta').json()['version'])
+        box = st['mailbox']
+        self.assertGreater(box['db'], 0)
+        self.assertGreater(box['quota'], box['db'])
+        self.assertGreaterEqual(box['messages'], r['total'])
+        self.assertEqual(box['files'], files['total'])
+        self.assertEqual(len(st['series']['cpu']), len(st['series']['t']))
+        self.assertGreaterEqual(len(st['series']['t']), 1)
+        self.assertGreater(st['memory']['total'], 0)
+        self.assertNotIn('hostname', json.dumps(st))
+        anon = TestClient(app)
+        self.assertEqual(anon.get('/api/status').status_code, 401)
 
     def test_07c_ai(self):
         from types import SimpleNamespace as NS

@@ -33,6 +33,13 @@ const P = {
   list: '<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>',
   spark: '<path d="M11 3l1.9 5.1L18 10l-5.1 1.9L11 17l-1.9-5.1L4 10l5.1-1.9z"/><path d="M18.5 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
   expand: '<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>',
+  panel: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/>',
+  split: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15"/>',
+  server: '<rect x="4" y="4" width="16" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="16" height="6.5" rx="1.5"/><path d="M7.5 7.3h.01M7.5 16.8h.01M11 7.3h5M11 16.8h5"/>',
+  disk: '<ellipse cx="12" cy="6.5" rx="7.5" ry="3"/><path d="M4.5 6.5v11c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-11M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/>',
+  cpu: '<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/><path d="M10 10h4v4h-4zM9.5 3.5v3M14.5 3.5v3M9.5 17.5v3M14.5 17.5v3M3.5 9.5h3M3.5 14.5h3M17.5 9.5h3M17.5 14.5h3"/>',
+  chip: '<rect x="3.5" y="7" width="17" height="9" rx="1.5"/><path d="M7 16v3M11 16v3M15 16v3M19 16v3M7.5 10v3M11.5 10v3M15.5 10v3"/>',
+  alert: '<path d="M12 4 2.8 19.5h18.4z"/><path d="M12 10v4.5M12 17.2h.01"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
 };
 
@@ -161,10 +168,14 @@ export function fmtFull(ts) {
   const d = new Date(ts * 1000);
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
+const tr1 = new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 1 }), tr2 = new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 2 });
+export const fmtCount = n => new Intl.NumberFormat('tr-TR').format(n || 0);
 export function fmtSize(n) {
+  n = n || 0;
   if (n < 1024) return n + ' B';
   if (n < 1048576) return (n / 1024).toFixed(0) + ' KB';
-  return (n / 1048576).toFixed(1) + ' MB';
+  if (n < 1073741824) return tr1.format(n / 1048576) + ' MB';
+  return tr2.format(n / 1073741824) + ' GB';
 }
 export const toLocalInput = ts => { const d = new Date(ts * 1000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 export const fromLocalInput = s => Math.floor(new Date(s).getTime() / 1000);
@@ -189,6 +200,35 @@ export const sortTh = (label, key, sort, desc, onChange, cls) =>
 export function sortRows(rows, sort, val) {
   const d = sort.dir === 'asc' ? 1 : -1;
   return [...rows].sort((a, b) => { const x = val(a), y = val(b); return d * (typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'tr', { sensitivity: 'base' })); });
+}
+
+/**
+ * Paneller arası ayırıcı: sürükleyince genişlik --<name> CSS değişkenine yazılır ve tarayıcıda saklanır; çift tık varsayılana döner,
+ * klavyede sol/sağ ok 16 px oynatır. side 'r': ayırıcı panelin sağ kenarında (panel solda); 'l': sol kenarında (panel sağda).
+ */
+export function splitter({ name, min, max, side = 'r', cls = '', panel = null }) {
+  const root = document.documentElement, key = 'w.' + name, sign = side === 'r' ? 1 : -1;
+  const apply = w => { if (w == null) root.style.removeProperty('--' + name); else root.style.setProperty('--' + name, w + 'px'); };
+  const el = h('div', { class: `splitter ${side} ${cls}`.trim(), role: 'separator', tabIndex: 0, 'aria-orientation': 'vertical', 'aria-label': 'Panel genişliği', title: 'Sürükleyerek genişliği ayarlayın (çift tık: varsayılan genişlik)' });
+  const width = () => (panel ? panel() : el.parentElement).getBoundingClientRect().width;
+  const set = w => { w = Math.round(Math.max(min, Math.min(max, w))); apply(w); store.set(key, w); };
+  apply(store.get(key));
+  el.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    e.preventDefault();
+    const x0 = e.clientX, w0 = width();
+    el.setPointerCapture(e.pointerId); el.classList.add('drag'); document.body.classList.add('resizing');
+    const move = ev => set(w0 + sign * (ev.clientX - x0));
+    const up = () => { el.classList.remove('drag'); document.body.classList.remove('resizing'); el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); };
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  });
+  el.addEventListener('dblclick', () => { apply(null); store.set(key, null); });
+  el.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    set(width() + sign * (e.key === 'ArrowRight' ? 16 : -16));
+  });
+  return el;
 }
 
 /** Sürükle-bırak yükü (ileti ya da dosya kimlikleri) */

@@ -90,6 +90,22 @@ chmod -R u+rwX,go+rX,go-w "$APP"; chmod 755 "$APP/run-mailmasters.sh" "$APP/depl
 [ -f "$ENV_FILE" ] && chown root:hepgo "$ENV_FILE" && chmod 640 "$ENV_FILE"
 rm -rf "$NEW"
 
+# ---- belge dönüştürücü (Office ön izlemesi) -----------------------------------------------
+# docx / xlsx / pptx ekleri sunucuda PDF'e çevrilir (dosya dışarı gönderilmez). LibreOffice yoksa bir kez kurulmaya çalışılır;
+# kurulamazsa yayın bozulmaz, bu dosyalar düz metin olarak ön izlenir. Atlamak için: MM_SKIP_OFFICE=1
+office_kur() {
+  [ "${MM_SKIP_OFFICE:-0}" = 1 ] && return 0
+  command -v soffice >/dev/null 2>&1 || command -v libreoffice >/dev/null 2>&1 && return 0
+  command -v apt-get >/dev/null 2>&1 || { log "LibreOffice yok ve apt-get bulunamadı; Office ön izlemesi düz metinle çalışacak"; return 0; }
+  log "LibreOffice kuruluyor (Office ön izlemesi; birkaç dakika sürebilir)"
+  export DEBIAN_FRONTEND=noninteractive
+  timeout 300 apt-get update -q >>"$LOG" 2>&1 || true
+  timeout 1200 apt-get install -y -q --no-install-recommends libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui fonts-dejavu fonts-liberation >>"$LOG" 2>&1 \
+    || timeout 1200 apt-get install -y -q --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress fonts-dejavu fonts-liberation >>"$LOG" 2>&1 \
+    || { log "UYARI: LibreOffice kurulamadı (bkz. $LOG); Office ön izlemesi düz metinle çalışacak"; return 0; }
+  log "LibreOffice kuruldu"
+}
+
 # ---- yeniden başlat + sağlık --------------------------------------------------------
 saglik() {
   local i
@@ -102,6 +118,7 @@ saglik() {
 systemctl restart "$SERVICE" || true
 if saglik; then
   log "TAMAM: $V yayında (önceki: ${ONCEKI_V:-yok})"
+  office_kur || true
   exit 0
 fi
 

@@ -2,7 +2,7 @@
 import { get, patch, post } from './api.js';
 import { pickFolder } from './tree.js';
 import { openPreview } from './preview.js';
-import { btn, confirmBox, drag, fail, fmtDate, fmtFull, fmtSize, h, icon, iconBtn, menu, modal, person, sortBtn, store, toast } from './ui.js';
+import { btn, confirmBox, drag, fail, fmtCount, fmtDate, fmtFull, fmtSize, h, icon, iconBtn, menu, modal, person, sortBtn, splitter, store, toast } from './ui.js';
 
 const QUICK = [['all', 'Tümü'], ['unread', 'Okunmamış'], ['flagged', 'Yıldızlı'], ['att', 'Ekli']];
 
@@ -111,14 +111,21 @@ export function mailPane(ctx) {
   const selectAll = h('input', { type: 'checkbox', title: 'Tümünü seç', onchange: () => { st.sel = new Set(selectAll.checked ? st.items.map(m => m.id) : []); drawRows(); drawBulk(); } });
   const cols = h('div', { class: 'cols' });
   const headerSlot = h('div', {});
-  const listEl = h('div', { class: 'list' }, headerSlot,
+  const readerBtn = iconBtn('split', 'Okuma panelini gizle', () => setReader(el.dataset.reader === 'off'), 'only-wide');
+  const listEl = h('div', { class: 'list' }, splitter({ name: 'list-w', min: 280, max: 1200 }), headerSlot,
     h('div', { class: 'list-head' },
       h('div', { class: 'list-title' }, iconBtn('menu', 'Klasörler', () => ctx.pane('tree'), 'only-narrow'), selectAll, titleEl, countEl,
-        iconBtn('calendar', 'Tarihe göre süz', () => { dates.hidden = !dates.hidden; }), iconBtn('refresh', 'Yenile', () => { ctx.syncAll(); reload(); })),
+        iconBtn('calendar', 'Tarihe göre süz', () => { dates.hidden = !dates.hidden; }), iconBtn('refresh', 'Yenile', () => { ctx.syncAll(); reload(); }), readerBtn),
       chips, dates, bulk),
     cols, rows);
   const readerEl = h('div', { class: 'reader' });
   const el = h('div', { class: 'mail' }, listEl, readerEl);
+  /** Okuma paneli kapalıyken liste tüm genişliği kullanır; iletiler ayrı pencerede açılır. */
+  function setReader(on) {
+    el.dataset.reader = on ? 'on' : 'off'; store.set('reader.off', !on);
+    readerBtn.title = on ? 'Okuma panelini gizle (liste tam genişlik)' : 'Okuma panelini göster'; readerBtn.setAttribute('aria-label', readerBtn.title); readerBtn.classList.toggle('on', !on);
+  }
+  setReader(!store.get('reader.off', false));
 
   const blank = () => readerEl.replaceChildren(h('div', { class: 'empty' }, icon('mail'), 'Okumak için bir ileti seçin'));
 
@@ -137,7 +144,7 @@ export function mailPane(ctx) {
     bulk.hidden = !ids.length;
     if (!ids.length) return;
     const act = (body, after) => async () => { try { await patch('/messages', { ids, ...body }); ctx.changed(); await reload(true); after?.(); } catch (e) { fail(e); } };
-    bulk.replaceChildren(h('span', { class: 'muted' }, `${ids.length} seçili`),
+    bulk.replaceChildren(h('span', { class: 'muted' }, `${ids.length} seçili · ${fmtSize(st.items.filter(m => st.sel.has(m.id)).reduce((n, m) => n + m.size, 0))}`),
       btn('Okundu', act({ seen: true }), 'small'), btn('Okunmadı', act({ seen: false }), 'small'),
       btn('Taşı', async () => { try { if (await moveMessages(ids, ctx)) reload(true); } catch (e) { fail(e); } }, 'small', 'move'),
       st.filter.box === 'trash'
@@ -156,7 +163,7 @@ export function mailPane(ctx) {
     const who = m.outgoing || m.draft ? 'Kime: ' + (m.to.map(t => t[0] || t[1]).join(', ') || '—') : (m.from_name || m.from_addr || '(gönderen yok)');
     const row = h('div', { class: 'row' + (m.seen ? '' : ' unread') + (m.id === st.openId ? ' on' : ''), draggable: true, dataset: { id: m.id } },
       check, star, h('span', { class: 'who' }, who),
-      h('span', { class: 'when' }, m.has_att ? icon('clip') : null, fmtDate(m.date)),
+      h('span', { class: 'when' }, m.has_att ? icon('clip') : null, h('span', { class: 'sz', title: 'İleti boyutu' }, fmtSize(m.size)), fmtDate(m.date)),
       h('span', { class: 'subj' }, (m.draft ? '[Taslak] ' : '') + (m.subject || '(konu yok)')),
       h('span', { class: 'snip' }, m.snippet));
     row.addEventListener('click', () => open(m.id));
@@ -165,7 +172,8 @@ export function mailPane(ctx) {
   }
 
   function drawRows() {
-    countEl.textContent = st.total ? `${st.total} ileti` + (st.unread ? `, ${st.unread} okunmamış` : '') : '';
+    countEl.textContent = st.total ? `${fmtCount(st.total)} ileti · ${fmtSize(st.size)}` + (st.unread ? ` · ${fmtCount(st.unread)} okunmamış` : '') : '';
+    countEl.title = st.total ? `Bu listedeki ${fmtCount(st.total)} iletinin toplam boyutu ${fmtSize(st.size)}` : '';
     if (!st.items.length) {
       rows.replaceChildren(h('div', { class: 'empty' }, st.loading ? h('span', { class: 'spin' }) : [icon('inbox'), st.emptyText || 'Burada ileti yok']));
       return;
@@ -185,7 +193,7 @@ export function mailPane(ctx) {
         date_from: st.from ? dayStart(st.from) : null, date_to: st.to ? dayStart(st.to) + 86400 : null, limit: 50, offset: reset ? 0 : st.items.length, sort: st.sort.key, dir: st.sort.dir,
       });
       st.items = reset ? r.messages : st.items.concat(r.messages);
-      st.total = r.total; st.unread = r.unread;
+      st.total = r.total; st.unread = r.unread; st.size = r.size;
     } catch (e) { fail(e); } finally { st.loading = false; drawRows(); }
   }
 
@@ -196,6 +204,7 @@ export function mailPane(ctx) {
   }
 
   function open(id) {
+    if (el.dataset.reader === 'off' && matchMedia('(min-width: 901px)').matches) { ctx.openMessage(id); return; }
     st.openId = id;
     rows.querySelectorAll('.row').forEach(r => r.classList.toggle('on', Number(r.dataset.id) === id));
     ctx.pane('reader');

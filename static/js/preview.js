@@ -4,38 +4,87 @@ import { get } from './api.js';
 import { btn, fmtSize, h, icon, iconBtn, modal } from './ui.js';
 
 const EXT = {
-  png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', pdf: 'pdf',
+  png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image', bmp: 'image', ico: 'image', avif: 'image', pdf: 'pdf',
   mp3: 'audio', wav: 'audio', ogg: 'audio', m4a: 'audio', mp4: 'video', webm: 'video',
 };
 const MIME = {
   'image/png': 'image', 'image/jpeg': 'image', 'image/gif': 'image', 'image/webp': 'image', 'application/pdf': 'pdf',
   'audio/mpeg': 'audio', 'audio/wav': 'audio', 'audio/ogg': 'audio', 'audio/mp4': 'audio', 'video/mp4': 'video', 'video/webm': 'video',
 };
-const TEXT = new Set(['txt', 'csv', 'tsv', 'log', 'md', 'json', 'xml', 'html', 'htm', 'svg', 'css', 'js', 'ini', 'yml', 'yaml', 'ics', 'vcf', 'eml', 'sql', 'py', 'sh']);
+const TEXT = new Set(['txt', 'csv', 'tsv', 'log', 'md', 'json', 'xml', 'html', 'htm', 'css', 'js', 'ini', 'yml', 'yaml', 'ics', 'vcf', 'eml', 'sql', 'py', 'sh']);
+// Sunucuda LibreOffice ile PDF'e çevrilenler (app/preview.py OFFICE_EXT ile aynı)
+const OFFICE = new Set(['doc', 'docx', 'docm', 'dot', 'dotx', 'odt', 'ott', 'rtf', 'wpd', 'pages', 'xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'ods', 'ots', 'numbers',
+  'ppt', 'pptx', 'pptm', 'pps', 'ppsx', 'pot', 'potx', 'odp', 'otp', 'key', 'vsd', 'vsdx', 'odg', 'pub', 'cdr', 'emf', 'wmf', 'tif', 'tiff', 'psd', 'dxf', 'eps']);
+const ARCHIVE = new Set(['zip', 'jar', 'apk', 'epub', 'tar', 'tgz', 'gz', 'bz2', 'tbz2', 'xz', 'txz']);
+const MODEL = new Set(['stl', 'obj', 'ply', 'glb', 'gltf', '3mf', 'step', 'stp', 'iges', 'igs', 'brep', 'brp']);
 
+const extOf = f => ((f.filename || '').includes('.') ? f.filename.split('.').pop().toLowerCase() : '');
+
+/** Her dosyanın bir ön izlemesi vardır; hiçbiri uymazsa 'raw' (tür bilgisi + ilk baytlar). */
 export function previewKind(f) {
-  const ext = (f.filename || '').includes('.') ? f.filename.split('.').pop().toLowerCase() : '';
-  const mime = f.mime || '';
-  return MIME[mime] || EXT[ext] || (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml' || TEXT.has(ext) ? 'text' : null);
+  const ext = extOf(f), mime = f.mime || '';
+  if (MODEL.has(ext)) return 'model';
+  if (OFFICE.has(ext)) return 'office';
+  if (ARCHIVE.has(ext) || mime === 'application/zip') return 'archive';
+  return MIME[mime] || EXT[ext] || (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml' || TEXT.has(ext) ? 'text' : 'raw');
 }
 
 /** Dosyayı verilen alana çizer (pencere ve Dosyalar görünümündeki yan panel aynı işlevi kullanır). */
 export async function renderPreview(stage, f) {
-  const url = `/api/attachments/${f.id}/download`, kind = previewKind(f);
-  const none = text => h('div', { class: 'empty' }, icon('file'), text, h('a', { class: 'btn primary', href: url }, icon('download'), 'İndir'));
+  const base = `/attachments/${f.id}`, url = '/api' + base + '/download', kind = previewKind(f);
+  stage.dispose?.(); stage.dispose = null;                          // önceki 3B sahnenin kaynaklarını bırak
   stage.dataset.file = f.id;
-  const current = () => stage.dataset.file === String(f.id);
-  if (kind === 'image') stage.replaceChildren(h('img', { src: url + '?inline=1', alt: f.filename || '' }));
-  else if (kind === 'pdf') stage.replaceChildren(h('iframe', { src: url + '?inline=1', title: f.filename || 'PDF' }));
-  else if (kind === 'audio') stage.replaceChildren(h('audio', { src: url + '?inline=1', controls: true }));
-  else if (kind === 'video') stage.replaceChildren(h('video', { src: url + '?inline=1', controls: true }));
-  else if (kind === 'text') {
-    stage.replaceChildren(h('div', { class: 'empty' }, h('span', { class: 'spin' })));
-    try {
-      const r = await get(`/attachments/${f.id}/text`);
-      if (current()) stage.replaceChildren(h('pre', {}, r.text), r.truncated ? h('div', { class: 'preview-note' }, 'Dosyanın yalnız başı gösteriliyor; tamamı için indirin.') : null);
-    } catch (e) { if (current()) stage.replaceChildren(none(e.message)); }
-  } else stage.replaceChildren(none('Bu dosya türü tarayıcıda ön izlenemiyor.'));
+  const current = () => stage.dataset.file === String(f.id) && stage.isConnected;
+  const put = (...kids) => { if (current()) stage.replaceChildren(...kids.filter(Boolean)); };
+  const wait = text => stage.replaceChildren(h('div', { class: 'empty' }, h('span', { class: 'spin' }), text));
+  const note = text => h('div', { class: 'preview-note' }, text);
+  const textView = async () => {
+    const r = await get(base + '/text');
+    put(h('pre', {}, r.text), r.truncated ? note('Dosyanın yalnız başı gösteriliyor; tamamı için indirin.') : null);
+  };
+  const raw = async () => {
+    const r = await get(base + '/raw');
+    put(h('div', { class: 'raw' },
+      h('div', { class: 'card' }, icon('file'), h('div', { class: 'grow' }, h('b', {}, r.kind || 'Bilinmeyen dosya türü'),
+        h('div', { class: 'muted' }, `${r.mime} · ${fmtSize(r.size)} — bu tür tarayıcıda görüntülenemiyor; içeriğin başı aşağıda.`)),
+        h('a', { class: 'btn primary', href: url }, icon('download'), 'İndir')),
+      r.strings.length ? [h('h3', {}, 'Dosyadaki okunabilir metin'), h('pre', {}, r.strings.join('\n'))] : null,
+      h('h3', {}, 'İlk baytlar'), h('pre', {}, r.hex)));
+  };
+  try {
+    if (kind === 'image') stage.replaceChildren(h('img', { src: url + '?inline=1', alt: f.filename || '' }));
+    else if (kind === 'pdf') stage.replaceChildren(h('iframe', { src: url + '?inline=1', title: f.filename || 'PDF' }));
+    else if (kind === 'audio') stage.replaceChildren(h('audio', { src: url + '?inline=1', controls: true }));
+    else if (kind === 'video') stage.replaceChildren(h('video', { src: url + '?inline=1', controls: true }));
+    else if (kind === 'text') { wait(); await textView(); }
+    else if (kind === 'office') {
+      wait('Belge hazırlanıyor…');
+      const res = await fetch('/api' + base + '/pdf', { credentials: 'same-origin' });       // ilk açılışta dönüştürülür, sonra önbellekten gelir
+      if (res.ok) { await res.arrayBuffer(); put(h('iframe', { src: '/api' + base + '/pdf', title: f.filename || 'Belge' })); }         // çerçeve aynı adresi önbellekten alır
+      else { try { await textView(); if (current()) stage.append(note('Sayfa görünümü hazırlanamadı; yalnız belgenin metni gösteriliyor.')); } catch { await raw(); } }
+    } else if (kind === 'archive') {
+      wait();
+      try {
+        const r = await get(base + '/entries'), nf = new Intl.NumberFormat('tr-TR');
+        put(h('div', { class: 'archive' }, h('table', { class: 'grid' },
+          h('thead', {}, h('tr', {}, h('th', {}, `Arşivdeki dosyalar (${nf.format(r.total)})`), h('th', {}, 'Boyut'))),
+          h('tbody', {}, r.entries.map(e => h('tr', {}, h('td', { class: 'path' }, icon(e.dir ? 'folder' : 'file'), e.name), h('td', { style: 'white-space:nowrap' }, e.dir ? '' : fmtSize(e.size)))))),
+        r.truncated ? note(`İlk ${nf.format(r.entries.length)} öğe gösteriliyor.`) : null));
+      } catch { await raw(); }
+    } else if (kind === 'model') {
+      wait('3B model yükleniyor…');
+      try {
+        const { show3d } = await import('./preview3d.js');
+        const box = h('div', { class: 'model-box' });
+        if (!current()) return;
+        stage.replaceChildren(box);
+        const dispose = await show3d(box, url, extOf(f));
+        if (current() && box.isConnected) stage.dispose = dispose; else dispose();
+      } catch (e) { if (current()) { await raw(); stage.prepend(note('3B ön izleme açılamadı: ' + (e.message || 'bilinmeyen hata'))); } }
+    } else { wait(); await raw(); }
+  } catch (e) {
+    put(h('div', { class: 'empty' }, icon('file'), e.message || 'Ön izleme açılamadı', h('a', { class: 'btn primary', href: url }, icon('download'), 'İndir')));
+  }
 }
 
 /** Ayrı pencerede ön izleme. files: [{id, filename, mime, size, message_id?}]; index: ilk gösterilecek dosya */
@@ -53,7 +102,7 @@ export function openPreview(files, index, ctx) {
     if (e.target.closest?.('input, textarea, video, audio')) return;
     if (e.key === 'ArrowLeft') show(i - 1); else if (e.key === 'ArrowRight') show(i + 1);
   };
-  const m = modal({ title: '', body: [bar, stage], wide: true, flush: true, onClose: () => document.removeEventListener('keydown', onKey) });
+  const m = modal({ title: '', body: [bar, stage], wide: true, flush: true, onClose: () => { document.removeEventListener('keydown', onKey); stage.dispose?.(); } });
   m.box.classList.add('preview');
   document.addEventListener('keydown', onKey);
 

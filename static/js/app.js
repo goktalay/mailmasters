@@ -4,7 +4,8 @@ import { initLogin } from './auth.js';
 import { calendarView } from './calendar.js';
 import { compose } from './compose.js';
 import { openMessage } from './mailpane.js';
-import { $, fail, h, icon, menu, store, toast } from './ui.js';
+import { $, fail, h, icon, menu, splitter, store, toast } from './ui.js';
+import { initStatusbar } from './statusbar.js';
 import { aiView } from './ai.js';
 import { accountsView, contactsView, filesView, foldersView, searchView } from './views.js';
 import { contactDialog, eventDialog } from './wizard.js';
@@ -14,7 +15,7 @@ const VIEWS = [
   ['files', 'Dosyalar', 'file', filesView], ['calendar', 'Takvim', 'calendar', calendarView], ['search', 'Arama', 'search', searchView], ['ai', 'AI', 'spark', aiView],
 ];
 const app = $('#app');
-let user = null, view = null, viewName = '', accountsCache = null, changeTimer = 0, changeFull = false, pollTimer = 0;
+let statusbar = null, user = null, view = null, viewName = '', accountsCache = null, changeTimer = 0, changeFull = false, pollTimer = 0;
 const running = new Set();
 
 const ctx = {
@@ -59,6 +60,7 @@ async function poll() {
     if (j.state === 'running') { active = true; running.add(id); }
     else if (running.delete(id)) { finished++; if (j.state === 'done' && j.added) toast(`${j.added} yeni ileti indirildi`, 'ok'); }
   }
+  if (finished) statusbar?.refresh();
   if (active || finished) { accountsCache = null; view?.refreshTree(finished > 0 && viewName !== 'search').catch(() => {}); }
   schedulePoll(active ? 2500 : 30000);
 }
@@ -100,6 +102,9 @@ function setTheme(t) { document.documentElement.dataset.theme = t; store.set('th
 function startApp() {
   $('#login').hidden = true; $('#boot').hidden = true; app.hidden = false;
   $('#rail').replaceChildren(...VIEWS.map(([name, label, ic]) => h('button', { type: 'button', dataset: { view: name }, title: label, onclick: () => go(name) }, icon(ic), label)));
+  app.dataset.tree = store.get('tree.off', false) ? 'off' : 'on';
+  app.append(splitter({ name: 'tree-w', min: 180, max: 640, cls: 'grid', panel: () => $('#tree') }));
+  statusbar = initStatusbar(ctx);
   go(store.get('view', 'accounts'));
   poll();
   reminders();
@@ -108,18 +113,24 @@ function startApp() {
 
 async function boot() {
   setTheme(store.get('theme', 'dark'));
-  $('#btn-tree').append(icon('menu')); $('#btn-theme').append(icon('sun')); $('#btn-user').append(icon('user')); $('#btn-compose').prepend(icon('pen'));
+  $('#btn-tree').append(icon('panel')); $('#btn-theme').append(icon('sun')); $('#btn-user').append(icon('user')); $('#btn-compose').prepend(icon('pen'));
   let meta;
   try { meta = await get('/meta'); } catch { $('#boot').textContent = 'Sunucuya ulaşılamadı. Sayfayı yenileyin.'; return; }
   const login = initLogin(meta, async () => { user = (await get('/me')).user; startApp(); });
   setExpiredHandler(() => location.reload());
 
-  $('#btn-tree').addEventListener('click', () => ctx.pane(app.dataset.pane === 'tree' ? 'list' : 'tree'));
+  $('#btn-tree').addEventListener('click', () => {
+    if (matchMedia('(max-width: 900px)').matches) { ctx.pane(app.dataset.pane === 'tree' ? 'list' : 'tree'); return; }
+    const off = app.dataset.tree !== 'off';
+    app.dataset.tree = off ? 'off' : 'on'; store.set('tree.off', off);
+  });
   $('#btn-theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
   $('#btn-compose').addEventListener('click', () => ctx.compose({}));
   $('#searchbar').addEventListener('submit', e => { e.preventDefault(); go('search', { q: e.target.q.value }); e.target.q.value = ''; });
   $('#btn-user').addEventListener('click', e => menu(e.currentTarget, [
     { label: user?.email || '', icon: 'user', fn: () => window.open(meta.mt_url + '/hesap', '_blank', 'noopener') },
+    { label: app.dataset.status === 'off' ? 'Durum çubuğunu göster' : 'Durum çubuğunu gizle', icon: 'server', fn: () => statusbar?.toggle() },
+    { label: 'Panel genişliklerini sıfırla', icon: 'panel', fn: () => { for (const k of ['tree-w', 'list-w', 'side-w']) { store.set('w.' + k, null); document.documentElement.style.removeProperty('--' + k); } } },
     'sep',
     { label: 'Çıkış yap', icon: 'logout', fn: async () => { try { await del('/session'); } finally { location.reload(); } } },
   ]));

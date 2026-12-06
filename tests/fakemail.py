@@ -245,8 +245,14 @@ def seed(world, n=40):
 
 
 if __name__ == '__main__':
+    import os
+    import sys
     w = World()
     seed(w)
+    if len(sys.argv) > 1:                                   # python -m tests.fakemail <klasör>: klasördeki dosyalar ek olarak gelir (ön izleme denemesi)
+        files = [(n, 'application/octet-stream', open(os.path.join(sys.argv[1], n), 'rb').read()) for n in sorted(os.listdir(sys.argv[1]))]
+        w.boxes['INBOX'].add(make('Zeynep Kaya <zeynep@ajans.test>', w.user, 'Örnek dosyalar', 'Dosyalar ekte.', None, time.time(), files,
+                                  msgid='<seed-files@ornek.test>'), date=time.time())
     ip, sp, _ = serve(w, 1143, 1025)
     print(f'IMAP 127.0.0.1:{ip}  SMTP 127.0.0.1:{sp}  kullanıcı {w.user} / parola {w.password}', flush=True)
     while True:
