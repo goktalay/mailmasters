@@ -244,6 +244,15 @@ class Flow(unittest.TestCase):
         self.assertEqual(manifest['version'], self.c.get('/api/meta').json()['version'])
         self.assertEqual(sorted(manifest['permissions']), ['alarms', 'storage'])                                      # ileti / sekme içeriğine erişim yok
 
+    def test_04d_background_sync_without_session(self):
+        """Kullanıcı bağlı değilken de iletiler alınır: dönemsel tur istek ya da oturum gerektirmez."""
+        from app import sync
+        self.world.boxes['INBOX'].add(fakemail.make('Gece <gece@baska.test>', 'demo@ornek.test', 'Kimse yokken gelen', 'Eşsiz: baykusxyz', None, time.time(),
+                                                    msgid='<gece-1@baska.test>'))
+        self.assertEqual(sync.sync_all_once(), 1)
+        self.assertTrue(wait(lambda: sync.job_state(self.uid(), self.acc)['state'] == 'done'))
+        self.assertEqual(self.c.get('/api/search', params={'q': 'baykusxyz'}).json()['total'], 1)
+
     def test_05_own_folders(self):
         a = self.c.post('/api/folders', headers=H, json={'kind': 'mail', 'name': 'Müşteriler'}).json()['id']
         b = self.c.post('/api/folders', headers=H, json={'kind': 'mail', 'name': 'Önemli', 'parent_id': a}).json()['id']

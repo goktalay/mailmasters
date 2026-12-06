@@ -221,26 +221,39 @@ def append_sent(user_id, account_id, raw):
     _pool.submit(work)
 
 
+MAX_PARALLEL = 4               # aynı anda en çok bu kadar hesap arka planda eşitlenir
+
+
+def sync_all_once():
+    """Bütün kullanıcıların bütün hesaplarını eşitler; kimsenin oturumunun açık olması gerekmez. Dönüş: başlatılan iş sayısı.
+
+    Her hesap kendi iş parçacığında çalışır: büyük bir kutunun ilk indirmesi ya da yanıt vermeyen bir sunucu diğer hesapları bekletmez."""
+    started = 0
+    for user_id in dbm.all_user_ids():
+        try:
+            con = dbm.user_db(user_id)
+            try:
+                ids = [r['id'] for r in con.execute('SELECT id FROM accounts WHERE setup_done=1')]
+            finally:
+                con.close()
+        except Exception:
+            log.exception('hesaplar okunamadı u%s', user_id)
+            continue
+        for account_id in ids:
+            while not _stop.is_set() and sum(1 for j in list(JOBS.values()) if j.get('state') == 'running') >= MAX_PARALLEL:
+                time.sleep(0.5)
+            if _stop.is_set():
+                return started
+            started += int(start(user_id, account_id))
+    return started
+
+
 def _periodic():
     while not _stop.wait(config.SYNC_INTERVAL_S):
-        for user_id in dbm.all_user_ids():
-            try:
-                con = dbm.user_db(user_id)
-                ids = [r['id'] for r in con.execute('SELECT id FROM accounts WHERE setup_done=1')]
-                con.close()
-            except Exception:
-                continue
-            for account_id in ids:
-                key = (user_id, account_id)
-                lock = _lock(key)
-                if _stop.is_set() or not lock.acquire(blocking=False):
-                    continue
-                try:
-                    JOBS[key] = {'state': 'running', 'folder': '', 'done': 0, 'total': 0, 'added': 0, 'error': '', 'started': dbm.now()}
-                    run(user_id, account_id, JOBS[key])
-                finally:
-                    lock.release()
-                time.sleep(1)
+        try:
+            sync_all_once()
+        except Exception:                                        # döngü hiçbir hatada ölmesin; bir sonraki turda yeniden denenir
+            log.exception('dönemsel eşitleme turu yarıda kaldı')
 
 
 def start_periodic():
