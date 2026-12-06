@@ -17,8 +17,8 @@ from .errors import Err
 COOKIE = config.COOKIE
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
        f"connect-src 'self' blob: {config.MT_URL}; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
-# 3B çekirdeği çerçevesi (static/occt-frame.html): OpenCascade bağlayıcısı kod üretir; izin yalnız bu çerçevededir
-CSP_OCCT = "default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'"
+# 3B çekirdeği (static/js/occt-worker.js, Web Worker): OpenCascade bağlayıcısı kod üretir; izin yalnız bu betiğin politikasındadır
+CSP_OCCT = "default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 HEADERS = {'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin',
            'Permissions-Policy': 'geolocation=(), camera=(), microphone=()'}
 
@@ -55,7 +55,7 @@ async def _guard(request: Request, call_next):
         status.count_request(time.perf_counter() - t0)
     for k, v in HEADERS.items():
         resp.headers.setdefault(k, v)
-    resp.headers.setdefault('Content-Security-Policy', CSP_OCCT if path == '/static/occt-frame.html' else CSP)
+    resp.headers.setdefault('Content-Security-Policy', CSP_OCCT if path == '/static/js/occt-worker.js' else CSP)
     if path.startswith('/api/'):
         resp.headers.setdefault('Cache-Control', 'no-store')
     elif path.startswith('/static/'):

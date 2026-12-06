@@ -262,10 +262,10 @@ export function filesView(ctx) {
     stage);
   const previewSet = f => (st.sel.has(f.id) && st.sel.size > 1 ? st.files.filter(x => st.sel.has(x.id)) : st.files);
   const mark = () => body.querySelectorAll('tr[data-id]').forEach(tr => tr.classList.toggle('on', !!st.cur && Number(tr.dataset.id) === st.cur.id));
-  function closeSide() { st.cur = null; side.hidden = true; stage.dispose?.(); stage.dispose = null; stage.replaceChildren(); mark(); }
+  function closeSide() { st.cur = null; side.hidden = true; body.classList.remove('narrow'); stage.dispose?.(); stage.dispose = null; stage.replaceChildren(); mark(); }
   function view(f) {
     if (matchMedia('(max-width: 1000px)').matches) { const set = previewSet(f); openPreview(set, set.indexOf(f), ctx); return; }
-    st.cur = f; side.hidden = false;
+    st.cur = f; side.hidden = false; body.classList.add('narrow');        // ön izleme açıkken ikincil sütunlar gizlenir: yatay kaydırma olmaz
     sideName.textContent = f.filename || 'dosya'; sideName.title = f.filename || ''; sideSize.textContent = fmtSize(f.size);
     sideDown.href = `/api/attachments/${f.id}/download`;
     renderPreview(stage, f); mark();

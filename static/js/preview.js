@@ -72,15 +72,41 @@ export async function renderPreview(stage, f) {
         r.truncated ? note(`İlk ${nf.format(r.entries.length)} öğe gösteriliyor.`) : null));
       } catch { await raw(); }
     } else if (kind === 'model') {
-      wait('3B model yükleniyor…');
+      // İlerleme: indirme gerçek yüzdeyle; çözümleme (OpenCascade ilerleme bildirmez) geçen süreyle. Her aşamada vazgeçilebilir.
+      const abort = new AbortController(), t0 = Date.now();
+      const fill = h('i', {}), bar = h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100 }, fill);
+      const label = h('b', {}, '3B görüntüleyici hazırlanıyor…'), sub = h('span', { class: 'muted' }, fmtSize(f.size || 0));
+      const box = h('div', { class: 'model-box loading' }, h('div', { class: 'model-wait' }, label, bar, sub, btn('Vazgeç', () => abort.abort(), 'small')));
+      const STAGE = { engine: '3B çekirdeği yükleniyor…', parse: 'Model çözümleniyor…', mesh: 'Yüzeyler hazırlanıyor…', draw: 'Çiziliyor…' };
+      let stageName = '', tick = 0;
+      const elapsed = () => { const s = Math.round((Date.now() - t0) / 1000); return s >= 60 ? `${Math.floor(s / 60)} dk ${s % 60} sn` : `${s} sn`; };
+      const onProgress = p => {
+        if (p.stage === 'download') {
+          const pct = p.total ? Math.min(100, Math.floor(p.got * 100 / p.total)) : 0;
+          bar.classList.remove('busy'); fill.style.width = pct + '%'; bar.setAttribute('aria-valuenow', pct);
+          label.textContent = p.total ? `İndiriliyor… %${pct}` : 'İndiriliyor…'; sub.textContent = `${fmtSize(p.got)}${p.total ? ' / ' + fmtSize(p.total) : ''}`;
+          return;
+        }
+        stageName = STAGE[p.stage] || stageName; label.textContent = stageName;
+        bar.classList.add('busy'); fill.style.width = ''; bar.removeAttribute('aria-valuenow');
+        sub.textContent = `${fmtSize(f.size || 0)} · ${elapsed()}` + (p.stage === 'parse' && (f.size || 0) > 5e6 ? ' · büyük dosya, birkaç dakika sürebilir' : '');
+      };
+      stage.dispose = () => { clearInterval(tick); abort.abort(); };
+      stage.replaceChildren(box);
+      tick = setInterval(() => { if (stageName) sub.textContent = sub.textContent.replace(/· [^·]*sn/, '· ' + elapsed()); }, 1000);
       try {
         const { show3d } = await import('./preview3d.js');
-        const box = h('div', { class: 'model-box' });
         if (!current()) return;
-        stage.replaceChildren(box);
-        const dispose = await show3d(box, url, extOf(f));
+        const dispose = await show3d(box, url, extOf(f), { bytes: f.size, onProgress, signal: abort.signal });
+        clearInterval(tick);
         if (current() && box.isConnected) stage.dispose = dispose; else dispose();
-      } catch (e) { if (current()) { await raw(); stage.prepend(note('3B ön izleme açılamadı: ' + (e.message || 'bilinmeyen hata'))); } }
+      } catch (e) {
+        clearInterval(tick);
+        if (!current()) return;
+        stage.dispose = null;
+        if (e.name === 'AbortError') put(h('div', { class: 'empty' }, icon('file'), '3B ön izleme durduruldu', h('a', { class: 'btn primary', href: url }, icon('download'), 'İndir')));
+        else { await raw(); stage.prepend(note('3B ön izleme açılamadı: ' + (e.message || 'bilinmeyen hata'))); }
+      }
     } else { wait(); await raw(); }
   } catch (e) {
     put(h('div', { class: 'empty' }, icon('file'), e.message || 'Ön izleme açılamadı', h('a', { class: 'btn primary', href: url }, icon('download'), 'İndir')));

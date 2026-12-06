@@ -7,37 +7,49 @@ export const MODEL_EXT = { stl: 'stl', obj: 'obj', ply: 'ply', glb: 'gltf', gltf
 const GREY = 0x9fb0c8;
 const material = (color, vertexColors = false) => new THREE.MeshStandardMaterial({ color, vertexColors, metalness: 0.1, roughness: 0.65, side: THREE.DoubleSide });
 
-// OpenCascade ayrı, görünmez bir çerçevede çalışır (bkz. static/js/occt-frame.js); model baytları postMessage ile gider, üçgenler geri gelir.
-let occt = null, seq = 0;
-function loadOcct() {
-  return occt || (occt = new Promise((resolve, reject) => {
-    const frame = document.createElement('iframe');
-    frame.hidden = true; frame.src = '/static/occt-frame.html'; frame.title = '3B çekirdeği';
-    const timer = setTimeout(() => fail(new Error('3B çekirdeği yüklenemedi')), 60000);
-    const fail = e => { clearTimeout(timer); removeEventListener('message', on); frame.remove(); reject(e); };
-    const on = e => {
-      if (e.source !== frame.contentWindow || e.origin !== location.origin || !e.data?.occt) return;
-      if (e.data.occt === 'ready') { clearTimeout(timer); removeEventListener('message', on); resolve(frame); } else fail(new Error('3B çekirdeği başlatılamadı'));
-    };
-    addEventListener('message', on);
-    frame.onerror = () => fail(new Error('3B çekirdeği yüklenemedi'));
-    document.body.append(frame);
-  }).catch(e => { occt = null; throw e; }));
-}
-async function readCad(kind, buffer) {
-  const frame = await loadOcct(), id = ++seq;
+// OpenCascade ayrı bir iş parçacığında (Web Worker) çalışır: büyük dosyada arayüz kilitlenmez, işlem yarıda kesilebilir.
+let worker = null, seq = 0;
+function readCad(kind, buffer, onStage, signal) {
   return new Promise((resolve, reject) => {
+    const id = ++seq, w = worker || (worker = new Worker('/static/js/occt-worker.js'));
+    const done = () => { w.removeEventListener('message', on); w.removeEventListener('error', bad); signal?.removeEventListener('abort', stop); };
+    const kill = () => { w.terminate(); if (worker === w) worker = null; };           // yarıda kesmenin tek yolu: iş parçacığını kapatmak
     const on = e => {
-      if (e.source !== frame.contentWindow || e.origin !== location.origin || e.data?.id !== id) return;
-      removeEventListener('message', on);
-      e.data.error ? reject(new Error(e.data.error)) : resolve(e.data.meshes);
+      if (e.data?.id !== id) return;
+      if (e.data.stage) { onStage(e.data.stage); return; }
+      done();
+      if (e.data.error) reject(new Error(e.data.error)); else resolve(e.data.meshes);
     };
-    addEventListener('message', on);
-    frame.contentWindow.postMessage({ id, kind, buffer }, location.origin, [buffer]);
+    const bad = () => { done(); kill(); reject(new Error('3B çekirdeği çalıştırılamadı (bellek yetmemiş olabilir)')); };
+    const stop = () => { done(); kill(); reject(new DOMException('İptal edildi', 'AbortError')); };
+    if (signal?.aborted) { stop(); return; }
+    w.addEventListener('message', on); w.addEventListener('error', bad); signal?.addEventListener('abort', stop);
+    w.postMessage({ id, kind, buffer }, [buffer]);
   });
 }
 
-async function build(kind, buf) {
+/** Dosyayı parça parça indirir; boyut bilindiği için gerçek yüzde verilir. */
+async function download(url, size, onProgress, signal) {
+  const res = await fetch(url, { credentials: 'same-origin', signal });
+  if (!res.ok) throw new Error('Dosya alınamadı');
+  const total = Number(res.headers.get('content-length')) || size || 0;
+  if (!res.body) return res.arrayBuffer();
+  const reader = res.body.getReader(), parts = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value); got += value.length;
+    onProgress({ stage: 'download', got, total });
+  }
+  const out = new Uint8Array(got);
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out.buffer;
+}
+const paint = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));   // ağır adımdan önce ekranın çizilmesini bekle
+
+async function build(kind, buf, onStage, signal) {
   if (kind === 'stl') {
     const g = new (await import('../vendor/three/STLLoader.js')).STLLoader().parse(buf);
     g.computeVertexNormals();                                   // birçok STL'de normaller sıfır yazılır; yüzeyden yeniden hesaplanır
@@ -60,7 +72,7 @@ async function build(kind, buf) {
   }
   if (kind === '3mf') return new (await import('../vendor/three/3MFLoader.js')).ThreeMFLoader().parse(buf);
   const group = new THREE.Group();
-  for (const m of await readCad(kind, buf)) {
+  for (const m of await readCad(kind, buf, onStage, signal)) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(m.position, 3));
     if (m.normal) g.setAttribute('normal', new THREE.BufferAttribute(m.normal, 3));
@@ -71,11 +83,17 @@ async function build(kind, buf) {
   return group;
 }
 
-/** Modeli stage içine çizer; dönen işlev kaynakları bırakır. */
-export async function show3d(stage, url, ext) {
-  const res = await fetch(url, { credentials: 'same-origin' });
-  if (!res.ok) throw new Error('Dosya alınamadı');
-  const object = await build(MODEL_EXT[ext], await res.arrayBuffer());
+/**
+ * Modeli stage içine çizer; dönen işlev kaynakları bırakır.
+ * onProgress({stage: 'download' | 'engine' | 'parse' | 'mesh' | 'draw', got, total}); signal ile yarıda kesilir (AbortError).
+ */
+export async function show3d(stage, url, ext, { bytes = 0, onProgress = () => {}, signal = null } = {}) {
+  const buf = await download(url, bytes, onProgress, signal);
+  const kind = MODEL_EXT[ext], cad = kind === 'step' || kind === 'iges' || kind === 'brep';
+  if (!cad) { onProgress({ stage: 'parse' }); await paint(); }
+  const object = await build(kind, buf, s => onProgress({ stage: s }), signal);
+  if (signal?.aborted) throw new DOMException('İptal edildi', 'AbortError');
+  onProgress({ stage: 'draw' }); await paint();
 
   const box = new THREE.Box3().setFromObject(object);
   if (box.isEmpty()) throw new Error('Modelde gösterilecek geometri yok');
@@ -104,6 +122,7 @@ export async function show3d(stage, url, ext) {
   info.textContent = `${new Intl.NumberFormat('tr-TR').format(tris)} üçgen · ${[size.x, size.y, size.z].map(v => +v.toPrecision(4)).join(' × ')} birim · sürükle: döndür, tekerlek: yakınlaştır, sağ tık: kaydır`;
   renderer.domElement.className = 'model';
   stage.replaceChildren(renderer.domElement, info);
+  stage.classList.remove('loading');
   ro.observe(stage); fit();
   return () => {
     ro.disconnect(); controls.dispose();

@@ -263,7 +263,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.c.get(f"/api/attachments/{pdf['id']}/entries").status_code, 415)
         self.assertEqual(self.c.get(f"/api/attachments/{pdf['id']}/pdf").status_code, 415)
         self.assertNotIn('unsafe-eval', self.c.get('/').headers['content-security-policy'])            # kod üretme izni yalnız 3B çekirdeği çerçevesinde
-        self.assertIn("'unsafe-eval'", self.c.get('/static/occt-frame.html').headers['content-security-policy'])
+        self.assertIn("'unsafe-eval'", self.c.get('/static/js/occt-worker.js').headers['content-security-policy'])
 
     def test_07b_sorting(self):
         def col(path, key, field, **q):
