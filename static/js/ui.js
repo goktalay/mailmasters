@@ -145,15 +145,18 @@ export function confirmBox(title, text, okLabel = 'Evet', danger = false) {
 }
 
 /** Açılır menü: items = [{label, icon, fn, danger} | 'sep'] */
+/** Menü. anchor: öğe ya da {x, y} (sağ tık noktası). */
 export function menu(anchor, items) {
   document.querySelector('.menu')?.remove();
   const m = h('div', { class: 'menu', role: 'menu' });
-  for (const it of items.filter(Boolean)) {
+  const list = items.filter(Boolean).filter((it, i, a) => it !== 'sep' || (i > 0 && a[i - 1] !== 'sep'));      // baştaki ve yinelenen ayırıcılar atılır
+  while (list.at(-1) === 'sep') list.pop();
+  for (const it of list) {
     if (it === 'sep') { m.append(h('div', { class: 'sep' })); continue; }
     m.append(h('button', { type: 'button', class: it.danger ? 'danger' : '', onclick: () => { m.remove(); it.fn(); } }, it.icon && icon(it.icon), it.label));
   }
   document.body.append(m);
-  const r = anchor.getBoundingClientRect();
+  const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, top: anchor.y, bottom: anchor.y };
   m.style.left = Math.max(6, Math.min(r.left, innerWidth - m.offsetWidth - 6)) + 'px';
   m.style.top = (r.bottom + m.offsetHeight + 6 > innerHeight ? Math.max(6, r.top - m.offsetHeight - 4) : r.bottom + 4) + 'px';
   setTimeout(() => {
@@ -161,6 +164,21 @@ export function menu(anchor, items) {
     document.addEventListener('mousedown', off, true);
   });
 }
+
+/** Öğeye sağ tık menüsü bağlar. items: olay alıp menü öğelerini döndüren işlev (boş dönerse tarayıcı menüsü açılır). */
+export function ctxMenu(el, items) {
+  el.addEventListener('contextmenu', e => {
+    if (e.target.closest('input:not([type=checkbox]), textarea, [contenteditable=true]')) return;
+    const list = (items(e) || []).filter(Boolean);
+    if (!list.length) return;
+    e.preventDefault(); e.stopPropagation();
+    menu({ x: e.clientX, y: e.clientY }, list);
+  });
+  return el;
+}
+/** Klavye kısayolu şu an uygulanabilir mi: pencere / menü açık değil, yazı alanında değil, değiştirici tuş yok. */
+export const keyFree = (e, mods = false) => !e.defaultPrevented && (mods || !(e.ctrlKey || e.metaKey || e.altKey)) && !document.querySelector('.overlay, .menu')
+  && !e.target.closest?.('input:not([type=checkbox]), textarea, select, [contenteditable=true]');
 
 const pad = n => String(n).padStart(2, '0');
 export const MONTHS = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];

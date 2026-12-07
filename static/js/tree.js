@@ -1,6 +1,6 @@
 // Ağaç bileşeni (hesap/klasör/kişi ağaçları) ve klasör seçme penceresi.
 import { get, post } from './api.js';
-import { ask, drag, fmtCount, fmtSize, h, icon, iconBtn, menu, modal, store } from './ui.js';
+import { ask, ctxMenu, drag, fmtCount, fmtSize, h, icon, iconBtn, menu, modal, store } from './ui.js';
 
 /** Düz klasör listesini (id, parent_id) iç içe yapıya çevirir. */
 export function nest(folders) {
@@ -27,6 +27,7 @@ export function renderTree(container, nodes, selectedKey) {
       n.size ? h('span', { class: 'size', title: `Toplam boyut: ${fmtSize(n.size)}` }, fmtSize(n.size)) : null,
       n.unread ? h('span', { class: 'badge', title: `${fmtCount(n.unread)} okunmamış` + (n.count ? `, toplam ${fmtCount(n.count)}` : '') }, fmtCount(n.unread)) : (n.count ? h('span', { class: 'count', title: `${fmtCount(n.count)} öğe` }, fmtCount(n.count)) : null),
       n.menu && iconBtn('more', 'Seçenekler', e => { e.stopPropagation(); menu(e.currentTarget, n.menu()); }, 'more'));
+    if (n.menu) ctxMenu(row, () => n.menu());
     const sub = kids.length ? build(kids, depth + 1) : null;
     if (sub) sub.hidden = !isOpen;
     twist.addEventListener('click', e => {

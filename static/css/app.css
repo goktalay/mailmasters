@@ -538,3 +538,7 @@ html[data-theme=dark] .map .leaflet-tile-pane { filter: invert(1) hue-rotate(180
 .tr-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 18px; background: var(--bg); }
 .tr-body h2 { font-size: 16px; margin-bottom: 10px; color: var(--head); overflow-wrap: anywhere; }
 .tr-body pre { font: inherit; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); margin: 0; background: none; border: 0; padding: 0; }
+
+/* Klavye kısayolları penceresi */
+.keys { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: center; font-size: 13px; }
+.keys kbd { font: 12px/1 ui-monospace, monospace; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg2); color: var(--head); white-space: nowrap; justify-self: start; }

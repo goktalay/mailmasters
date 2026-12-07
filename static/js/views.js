@@ -3,7 +3,7 @@ import { get, patch, post, del } from './api.js';
 import { mailPane, moveFiles, moveMessages } from './mailpane.js';
 import { folderMenu, nest, pickFolder, renderTree } from './tree.js';
 import { canTranslate, openPreview, renderPreview, translatePreview } from './preview.js';
-import { $, ask, btn, confirmBox, drag, fail, fmtCount, fmtDate, fmtSize, h, icon, iconBtn, menu, sortBtn, sortRows, sortTh, splitter, store, toast } from './ui.js';
+import { $, ask, btn, confirmBox, ctxMenu, drag, fail, fmtCount, fmtDate, fmtSize, h, icon, iconBtn, menu, sortBtn, sortRows, sortTh, splitter, store, toast } from './ui.js';
 import { accountSettings, accountWizard, jobError, ROLE } from './wizard.js';
 
 const fapi = { post, patch, del, fail, confirmBox };
@@ -296,17 +296,23 @@ export function filesView(ctx) {
       h('thead', {}, h('tr', {}, h('th', {}), th('Dosya', 'name', false), th('Boyut', 'size', true), th('Gönderen', 'from', false, 'sub'), th('İleti', 'subject', false, 'sub'), th('Tarih', 'date', true), h('th', {}))),
       h('tbody', {}, st.files.map(f => {
         const check = h('input', { type: 'checkbox', checked: st.sel.has(f.id), onchange: () => { check.checked ? st.sel.add(f.id) : st.sel.delete(f.id); drawBulk(); } });
+        const items = () => {
+          const ids = st.sel.has(f.id) && st.sel.size > 1 ? [...st.sel] : [f.id], many = ids.length > 1;
+          return [
+            !many && { label: 'Ön izle', icon: 'eye', fn: () => view(f) },
+            !many && { label: 'Ayrı pencerede aç', icon: 'expand', fn: () => { const set = previewSet(f); openPreview(set, set.indexOf(f), ctx); } },
+            !many && { label: 'İndir', icon: 'download', fn: () => { location.href = `/api/attachments/${f.id}/download`; } },
+            { label: 'Klasöre taşı' + (many ? ` (${ids.length} dosya)` : ''), icon: 'move', fn: async () => { try { if (await moveFiles(ids, ctx)) load(); } catch (err) { fail(err); } } },
+            !many && { label: 'İletiyi aç', icon: 'mail', fn: () => ctx.openMessage(f.message_id) },
+          ];
+        };
         const tr = h('tr', { class: 'click' + (st.cur?.id === f.id ? ' on' : ''), draggable: true, dataset: { id: f.id } },
           h('td', {}, check), h('td', { class: 'name' }, h('a', { href: `/api/attachments/${f.id}/download`, title: `${f.filename} — ön izle`, onclick: e => { e.preventDefault(); view(f); } }, f.filename)),
           h('td', { style: 'white-space:nowrap' }, fmtSize(f.size)), h('td', { class: 'sub' }, f.from_name || f.from_addr),
           h('td', { class: 'sub' }, h('a', { href: '#', onclick: e => { e.preventDefault(); ctx.openMessage(f.message_id); } }, f.subject || '(konu yok)')),
           h('td', { style: 'white-space:nowrap' }, fmtDate(f.date)),
-          h('td', {}, iconBtn('more', 'Seçenekler', e => menu(e.currentTarget, [
-            { label: 'Ön izle', icon: 'eye', fn: () => view(f) },
-            { label: 'İndir', icon: 'download', fn: () => { location.href = `/api/attachments/${f.id}/download`; } },
-            { label: 'Klasöre taşı', icon: 'move', fn: async () => { try { if (await moveFiles([f.id], ctx)) load(); } catch (err) { fail(err); } } },
-            { label: 'İletiyi aç', icon: 'mail', fn: () => ctx.openMessage(f.message_id) },
-          ]))));
+          h('td', {}, iconBtn('more', 'Seçenekler', e => menu(e.currentTarget, items()))));
+        ctxMenu(tr, e => (e.target.closest('a[href="#"]') ? null : items()));
         tr.addEventListener('click', e => { if (!e.target.closest('a, button, input')) view(f); });
         tr.addEventListener('dragstart', e => drag.set(e, 'file', st.sel.has(f.id) ? [...st.sel] : [f.id]));
         return tr;

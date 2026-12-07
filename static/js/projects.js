@@ -2,7 +2,7 @@
 import { del, get, patch, post } from './api.js';
 import { addToProject, mailPane } from './mailpane.js';
 import { renderTree } from './tree.js';
-import { $, ask, btn, confirmBox, fail, fmtCount, h, icon, iconBtn, toast } from './ui.js';
+import { $, ask, btn, confirmBox, ctxMenu, fail, fmtCount, h, icon, iconBtn, toast } from './ui.js';
 
 const day = t => new Date(t * 1000).toLocaleDateString('tr-TR', { month: 'short', year: 'numeric' });
 
@@ -56,10 +56,12 @@ export function projectsView(ctx) {
       !running && !data.candidates.length ? h('div', { class: 'cand-hint' }, data.scanned
         ? 'Bekleyen aday yok. Yeni iletiler geldikçe yeniden tarayabilirsiniz.'
         : 'Bütün iletilerinizin konu başlıkları taranır; birden çok yazışmada geçen proje adları aday olarak listelenir.') : null,
-      data.candidates.map(c => h('div', { class: 'cand-item' + (sel === 'c' + c.id ? ' on' : ''), title: c.samples.join('\n'), onclick: () => pickCandidate(c) },
+      data.candidates.map(c => ctxMenu(h('div', { class: 'cand-item' + (sel === 'c' + c.id ? ' on' : ''), title: c.samples.join('\n'), onclick: () => pickCandidate(c) },
         h('div', { class: 'cand-text' }, h('b', {}, c.name),
           h('small', {}, `${fmtCount(c.count)} ileti · ${fmtCount(c.threads)} konu${c.people ? ` · ${fmtCount(c.people)} kişi` : ''} · ${c.first && day(c.first) !== day(c.last) ? day(c.first) + ' – ' : ''}${c.last ? day(c.last) : ''}`)),
-        iconBtn('check', 'Projeye çevir', e => { e.stopPropagation(); accept(c); }), iconBtn('close', 'Aday değil, bir daha önerme', e => { e.stopPropagation(); dismiss(c); }))));
+        iconBtn('check', 'Projeye çevir', e => { e.stopPropagation(); accept(c); }), iconBtn('close', 'Aday değil, bir daha önerme', e => { e.stopPropagation(); dismiss(c); })), () => [
+        { label: 'İletileri göster', icon: 'mail', fn: () => pickCandidate(c) }, { label: 'Projeye çevir', icon: 'check', fn: () => accept(c) },
+        'sep', { label: 'Aday değil, bir daha önerme', icon: 'close', danger: true, fn: () => dismiss(c) }])));
   }
 
   function draw() {

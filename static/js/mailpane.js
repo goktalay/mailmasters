@@ -3,7 +3,7 @@ import { get, patch, post } from './api.js';
 import { pickFolder } from './tree.js';
 import { openPreview } from './preview.js';
 import { showTranslation } from './translate.js';
-import { btn, confirmBox, drag, fail, fmtCount, fmtDate, fmtFull, fmtSize, h, icon, iconBtn, menu, modal, person, sortBtn, splitter, store, toast } from './ui.js';
+import { btn, confirmBox, ctxMenu, drag, fail, fmtCount, fmtDate, fmtFull, fmtSize, h, icon, iconBtn, menu, keyFree, modal, person, sortBtn, splitter, store, toast } from './ui.js';
 
 const QUICK = [['all', 'Tümü'], ['unread', 'Okunmamış'], ['flagged', 'Yıldızlı'], ['att', 'Ekli']];
 
@@ -117,10 +117,13 @@ export async function renderReader(box, id, ctx, hooks = {}) {
     m.bcc.length ? h('div', { class: 'line' }, 'Gizli: ' + m.bcc.map(person).join(', ')) : null,
     h('div', { class: 'line' }, fmtFull(m.date)));
 
-  const atts = m.attachments.length ? h('div', { class: 'atts' }, m.attachments.map((a, n) => h('span', { class: 'att' },
+  const atts = m.attachments.length ? h('div', { class: 'atts' }, m.attachments.map((a, n) => ctxMenu(h('span', { class: 'att' },
     icon('file'), h('a', { class: 'name', href: `/api/attachments/${a.id}/download`, title: `${a.filename} — ön izle`, onclick: e => { e.preventDefault(); openPreview(m.attachments, n, ctx); } }, a.filename), h('span', { class: 'size' }, fmtSize(a.size)),
     h('a', { class: 'icon-btn', href: `/api/attachments/${a.id}/download`, title: 'İndir', 'aria-label': 'İndir' }, icon('download')),
-    iconBtn('move', 'Dosya klasörüne taşı', () => moveFiles([a.id], ctx).catch(fail))))) : null;
+    iconBtn('move', 'Dosya klasörüne taşı', () => moveFiles([a.id], ctx).catch(fail))), () => [
+    { label: 'Ön izle', icon: 'eye', fn: () => openPreview(m.attachments, n, ctx) },
+    { label: 'İndir', icon: 'download', fn: () => { location.href = `/api/attachments/${a.id}/download`; } },
+    { label: 'Dosya klasörüne taşı', icon: 'move', fn: () => moveFiles([a.id], ctx).catch(fail) }]))) : null;
   const evs = m.events.length ? h('div', { class: 'atts' }, m.events.map(e => h('span', { class: 'chip', onclick: () => ctx.go('calendar', { date: e.start }) },
     icon('calendar'), `${e.title} — ${fmtFull(e.start)}`))) : null;
 
@@ -190,7 +193,7 @@ export function mailPane(ctx) {
         ? [btn('Geri yükle', act({ deleted: false }), 'small'), btn('Kalıcı sil', async () => {
           if (await confirmBox('Kalıcı olarak sil', `${ids.length} ileti kalıcı olarak silinsin mi?`, 'Kalıcı sil', true)) { await post('/messages/purge', { ids }); ctx.changed(); reload(true); }
         }, 'small danger', 'trash')]
-        : btn('Sil', act({ deleted: true }, () => toast(`${ids.length} ileti çöp kutusuna taşındı`)), 'small danger', 'trash'));
+        : btn('Sil', () => removeIds(ids).catch(fail), 'small danger', 'trash'));
   }
 
   function rowEl(m) {
@@ -206,6 +209,7 @@ export function mailPane(ctx) {
       h('span', { class: 'subj' }, (m.draft ? '[Taslak] ' : '') + (m.subject || '(konu yok)')),
       h('span', { class: 'snip' }, m.snippet));
     row.addEventListener('click', () => open(m.id));
+    ctxMenu(row, () => rowMenu(m));
     row.addEventListener('dragstart', e => drag.set(e, 'msg', st.sel.has(m.id) ? [...st.sel] : [m.id]));
     return row;
   }
@@ -220,6 +224,104 @@ export function mailPane(ctx) {
     rows.replaceChildren(...st.items.map(rowEl));
     if (st.items.length < st.total) rows.append(h('div', { class: 'more-row' }, btn('Daha fazla göster', () => fetchPage(false), 'small')));
   }
+
+  const wide = () => el.dataset.reader !== 'off' && matchMedia('(min-width: 901px)').matches;
+
+  /** Listeden çıkan iletiler: açık olan da gittiyse yerine sıradaki (yoksa önceki) ileti açılır. */
+  function gone(ids) {
+    const set = new Set(ids), idx = st.items.findIndex(m => set.has(m.id)), wasOpen = set.has(st.openId);
+    const lost = st.items.filter(m => set.has(m.id));
+    if (!lost.length) return;
+    st.items = st.items.filter(m => !set.has(m.id));
+    st.total = Math.max(0, st.total - lost.length); st.unread = Math.max(0, st.unread - lost.filter(m => !m.seen).length);
+    lost.forEach(m => st.sel.delete(m.id));
+    if (wasOpen) st.openId = null;
+    drawRows(); drawBulk();
+    if (!wasOpen) return;
+    const next = st.items[Math.min(idx, st.items.length - 1)];
+    if (next && wide()) { open(next.id); rows.querySelector('.row.on')?.scrollIntoView({ block: 'nearest' }); } else { blank(); ctx.pane('list'); }
+  }
+
+  /** Siler: çöp kutusuna taşımak sorulmaz (geri alınabilir); çöpteki ileti ve taslak kalıcı silinir, o sorulur. */
+  async function removeIds(ids) {
+    const items = st.items.filter(m => ids.includes(m.id));
+    const hard = items.filter(m => m.deleted || m.draft || st.filter.box === 'trash').map(m => m.id), soft = items.map(m => m.id).filter(i => !hard.includes(i));
+    if (hard.length) {
+      if (!await confirmBox('Kalıcı olarak sil', `${hard.length > 1 ? hard.length + ' ileti' : 'Bu ileti'} Mail Masters'tan kalıcı olarak silinsin mi? Posta sunucunuzdaki kopyaya dokunulmaz.`, 'Kalıcı sil', true)) return;
+      await post('/messages/purge', { ids: hard });
+    }
+    if (soft.length) {
+      await patch('/messages', { ids: soft, deleted: true });
+      toast(soft.length > 1 ? `${soft.length} ileti çöp kutusuna taşındı` : 'İleti çöp kutusuna taşındı', '',
+        { label: 'Geri al', fn: async () => { try { await patch('/messages', { ids: soft, deleted: false }); ctx.changed(); reload(true); } catch (e) { fail(e); } } });
+    }
+    ctx.changed(); gone([...hard, ...soft]);
+  }
+
+  /** Okundu / yıldız işaretleri: liste yerinde güncellenir. */
+  async function flag(ids, body) {
+    await patch('/messages', { ids, ...body });
+    for (const it of st.items) if (ids.includes(it.id)) { if ('seen' in body) it.seen = body.seen ? 1 : 0; if ('flagged' in body) it.flagged = body.flagged ? 1 : 0; }
+    drawRows(); ctx.changed();
+    if ('flagged' in body && ids.includes(st.openId) && wide()) open(st.openId);
+  }
+  const answer = async (id, opts) => { const full = await get('/messages/' + id); ctx.compose(full.draft ? { draft: full } : { ...opts, [opts.forward ? 'forward' : 'reply']: full }); };
+
+  /** Satırın sağ tık menüsü. Satır çoklu seçimin içindeyse işlem seçilenlerin hepsine uygulanır. */
+  function rowMenu(m) {
+    const ids = st.sel.has(m.id) && st.sel.size > 1 ? [...st.sel] : [m.id], many = ids.length > 1, n = many ? ` (${ids.length} ileti)` : '';
+    const run = fn => () => Promise.resolve(fn()).catch(fail);
+    return [
+      !many && { label: 'Aç', icon: 'mail', fn: () => open(m.id) },
+      !many && { label: 'Ayrı pencerede aç', icon: 'expand', fn: () => ctx.openMessage(m.id) },
+      !many && m.draft && { label: 'Düzenle', icon: 'pen', fn: run(() => answer(m.id, {})) },
+      !many && !m.draft && { label: 'Yanıtla', icon: 'reply', fn: run(() => answer(m.id, {})) },
+      !many && !m.draft && { label: 'Tümünü yanıtla', icon: 'replyall', fn: run(() => answer(m.id, { all: true })) },
+      !many && !m.draft && { label: 'İlet', icon: 'forward', fn: run(() => answer(m.id, { forward: true })) },
+      'sep',
+      (many || !m.seen) && { label: 'Okundu olarak işaretle' + n, icon: 'check', fn: run(() => flag(ids, { seen: true })) },
+      (many || m.seen) && { label: 'Okunmadı olarak işaretle' + n, icon: 'eye', fn: run(() => flag(ids, { seen: false })) },
+      (many || !m.flagged) && { label: 'Yıldızla' + n, icon: 'star', fn: run(() => flag(ids, { flagged: true })) },
+      (many || m.flagged) && { label: 'Yıldızı kaldır' + n, icon: 'star', fn: run(() => flag(ids, { flagged: false })) },
+      'sep',
+      { label: 'Klasöre taşı' + n, icon: 'move', fn: run(async () => { if (await moveMessages(ids, ctx)) reload(true); }) },
+      st.filter.project != null
+        ? { label: 'Projeden çıkar' + n, icon: 'briefcase', fn: run(async () => { await post(`/projects/${st.filter.project}/messages`, { ids, remove: true }); ctx.changed(); gone(ids); }) }
+        : { label: 'Projeye ekle' + n, icon: 'briefcase', fn: run(() => addToProject(ids, ctx)) },
+      !many && { label: 'Takvime ekle', icon: 'calendar', fn: () => ctx.eventDialog({ title: m.subject || 'İleti', message_id: m.id }) },
+      !many && !m.outgoing && m.from_addr && { label: 'Bu gönderenin iletileri', icon: 'user', fn: () => ctx.go('search', { q: m.from_addr }) },
+      'sep',
+      st.filter.box === 'trash' && { label: 'Geri yükle' + n, icon: 'refresh', fn: run(async () => { await patch('/messages', { ids, deleted: false }); ctx.changed(); gone(ids); }) },
+      { label: (st.filter.box === 'trash' || (!many && m.draft) ? 'Kalıcı olarak sil' : 'Sil') + n, icon: 'trash', danger: true, fn: run(() => removeIds(ids)) },
+    ];
+  }
+
+  /** Klavye: yalnız bu liste ekrandayken, pencere açık değilken ve yazı alanı dışında. */
+  let live = false;
+  function onKey(e) {
+    if (!el.isConnected) { if (live) document.removeEventListener('keydown', onKey); return; }
+    live = true;
+    const k = e.key.length === 1 ? e.key.toLocaleLowerCase('en') : e.key;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && k === 'a' && keyFree(e, true) && st.items.length) {
+      e.preventDefault(); st.sel = new Set(st.items.map(m => m.id)); selectAll.checked = true; drawRows(); drawBulk(); return;
+    }
+    if (!keyFree(e)) return;
+    const cur = st.items.find(m => m.id === st.openId), ids = st.sel.size ? [...st.sel] : cur ? [cur.id] : [];
+    const step = d => {
+      if (!st.items.length || !wide()) return;
+      const i = st.items.indexOf(cur), next = st.items[cur ? Math.max(0, Math.min(st.items.length - 1, i + d)) : 0];
+      if (next && next !== cur) { open(next.id); rows.querySelector('.row.on')?.scrollIntoView({ block: 'nearest' }); }
+    };
+    const act = { Delete: () => ids.length && removeIds(ids), ArrowDown: () => step(1), j: () => step(1), ArrowUp: () => step(-1), k: () => step(-1),
+      Escape: () => { if (st.sel.size) { st.sel.clear(); selectAll.checked = false; drawRows(); drawBulk(); } },
+      r: () => cur && answer(cur.id, {}), a: () => cur && answer(cur.id, { all: true }), f: () => cur && answer(cur.id, { forward: true }),
+      s: () => ids.length && flag(ids, { flagged: !(cur ? cur.flagged : false) }), u: () => ids.length && flag(ids, { seen: false }), o: () => ids.length && flag(ids, { seen: true }),
+    }[k];
+    if (!act) return;
+    if (k !== 'Escape') e.preventDefault();
+    Promise.resolve(act()).catch(fail);
+  }
+  document.addEventListener('keydown', onKey);
 
   const dayStart = s => Math.floor(new Date(s + 'T00:00:00').getTime() / 1000);
   async function fetchPage(reset) {
@@ -250,7 +352,7 @@ export function mailPane(ctx) {
     renderReader(readerEl, id, ctx, {
       onBack: () => ctx.pane('list'),
       onChange: m => { const it = st.items.find(x => x.id === m.id); if (it) { it.seen = m.seen; it.flagged = m.flagged; drawRows(); } },
-      onGone: gone => { st.items = st.items.filter(x => x.id !== gone); st.total = Math.max(0, st.total - 1); st.openId = null; drawRows(); blank(); ctx.pane('list'); },
+      onGone: id => gone([id]),
       onRestore: () => reload(true),
     });
   }

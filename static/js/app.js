@@ -4,7 +4,7 @@ import { initLogin } from './auth.js';
 import { calendarView } from './calendar.js';
 import { compose } from './compose.js';
 import { openMessage } from './mailpane.js';
-import { $, fail, h, icon, menu, modal, splitter, store, toast } from './ui.js';
+import { $, fail, h, icon, keyFree, menu, modal, splitter, store, toast } from './ui.js';
 import { projectsView } from './projects.js';
 import { shoppingView } from './shopping.js';
 import { initStatusbar } from './statusbar.js';
@@ -50,6 +50,14 @@ async function go(name, args) {
   ctx.pane('list');
   view = def[3](ctx);
   try { await view.mount(args); } catch (e) { fail(e); }
+}
+
+const SHORTCUTS = [['Del', 'Seçili ya da açık iletiyi sil (sormadan; "Geri al" ile döner)'], ['↓ / J', 'Sonraki ileti'], ['↑ / K', 'Önceki ileti'],
+  ['R', 'Yanıtla'], ['A', 'Tümünü yanıtla'], ['F', 'İlet'], ['S', 'Yıldızla / yıldızı kaldır'], ['U', 'Okunmadı işaretle'], ['O', 'Okundu işaretle'],
+  ['Ctrl + A', 'Listedeki iletilerin tümünü seç'], ['Esc', 'Seçimi bırak / pencereyi kapat'], ['N', 'Yeni ileti'], ['/', 'Aramaya git'], ['?', 'Bu listeyi göster'],
+  ['Sağ tık', 'İleti, dosya, klasör, kişi, proje ve etkinliklerde işlem menüsü']];
+function shortcutsDialog() {
+  modal({ title: 'Klavye kısayolları', body: h('div', { class: 'keys' }, SHORTCUTS.map(([k, t]) => [h('kbd', {}, k), h('span', {}, t)])) });
 }
 
 function extensionDialog() {
@@ -139,12 +147,18 @@ async function boot() {
   });
   $('#btn-theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
   $('#btn-compose').addEventListener('click', () => ctx.compose({}));
+  document.addEventListener('keydown', e => {                       // genel kısayollar (liste kısayolları mailpane.js içinde)
+    if (!user || !keyFree(e)) return;
+    const act = { n: () => ctx.compose({}), '/': () => $('#searchbar').q.focus(), '?': shortcutsDialog }[e.key.length === 1 ? e.key.toLocaleLowerCase('en') : e.key];
+    if (act) { e.preventDefault(); act(); }
+  });
   $('#searchbar').addEventListener('submit', e => { e.preventDefault(); go('search', { q: e.target.q.value }); e.target.q.value = ''; });
   $('#btn-user').addEventListener('click', e => menu(e.currentTarget, [
     { label: user?.email || '', icon: 'user', fn: () => window.open(meta.mt_url + '/hesap', '_blank', 'noopener') },
     { label: app.dataset.status === 'off' ? 'Durum çubuğunu göster' : 'Durum çubuğunu gizle', icon: 'server', fn: () => statusbar?.toggle() },
     { label: 'Panel genişliklerini sıfırla', icon: 'panel', fn: () => { for (const k of ['tree-w', 'list-w', 'side-w']) { store.set('w.' + k, null); document.documentElement.style.removeProperty('--' + k); } } },
     { label: 'Chrome eklentisi', icon: 'download', fn: extensionDialog },
+    { label: 'Klavye kısayolları', icon: 'menu', fn: shortcutsDialog },
     'sep',
     { label: 'Çıkış yap', icon: 'logout', fn: async () => { try { await del('/session'); } finally { location.reload(); } } },
   ]));

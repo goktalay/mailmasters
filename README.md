@@ -16,6 +16,8 @@ Mastertool ailesinin bir üyesidir; üyelik ve giriş [mastertool.download](http
   firma listesini Claude'a doğrulatır (yalnız alan adı, gönderen adı ve firma başına en çok 5 konu başlığı gönderilir; `app/aijson.py`).
 - **Çeviri**: ileti okuyucusunda ve dosya ön izlemesinde (metin, Office, PDF, görsel) "Çevir" düğmesi; Claude ile yapılır, yalnız çevrilen
   iletinin / dosyanın içeriği gönderilir, sonuç hesapta saklanır (`app/translate.py`).
+- **Sağ tık ve klavye**: ileti, dosya, klasör, kişi, proje, aday ve etkinliklerde sağ tık menüsü; ileti listesinde kısayollar (Del sormadan
+  çöpe taşır, ↑/↓, R/A/F, S, U; tam liste `?` ile). Silinen iletinin yerine sıradaki açılır.
 - **Kişiler görünümü**: rehber, gruplar, birden çok adresi tek kişiye bağlama, iletileri kişiye göre görme
 - **Dosyalar görünümü**: tüm ekler tek listede, kendi dosya klasörlerinize taşınabilir
 - **Takvim**: gün / hafta / ay / yıl; iletiyi takvime koyma ve uyarı kurma

@@ -1,6 +1,6 @@
 // Takvim görünümü: gün, hafta, ay, yıl. Etkinlikler iletilere bağlanabilir ve uyarı verebilir.
-import { get, post } from './api.js';
-import { $, btn, DOW, fail, fmtCount, fmtFull, h, icon, iconBtn, MONTHS, store } from './ui.js';
+import { del, get, post } from './api.js';
+import { $, btn, ctxMenu, DOW, fail, fmtCount, fmtFull, h, icon, iconBtn, MONTHS, store } from './ui.js';
 
 const DAY = 86400, HOUR_PX = 44;
 // İletilerden kendiliğinden bulunan etkinlik türleri: [anahtar, simge, ad, açıklama]
@@ -28,10 +28,14 @@ export function calendarView(ctx) {
     const s = new Date(d.getFullYear(), d.getMonth(), d.getDate(), hour ?? Math.min(23, new Date().getHours() + 1));
     ctx.eventDialog({ start: ts(s), end: ts(s) + 3600 });
   };
-  const evEl = (e, withTime = true) => h('div', {
+  const evEl = (e, withTime = true) => ctxMenu(h('div', {
     class: 'ev' + (e.kind ? ' k-' + e.kind : e.message_id ? ' mail' : '') + (e.auto ? ' auto' : ''),
     title: `${e.title} — ${fmtFull(e.start)}${e.auto ? '\nİletiden kendiliğinden bulundu' : ''}`, onclick: x => { x.stopPropagation(); ctx.eventDialog(e); },
-  }, e.kind ? icon(KIND_ICON[e.kind] || 'calendar') : null, withTime && !e.all_day ? hm(e.start) + ' ' : '', e.title);
+  }, e.kind ? icon(KIND_ICON[e.kind] || 'calendar') : null, withTime && !e.all_day ? hm(e.start) + ' ' : '', e.title), () => [
+    { label: 'Düzenle', icon: 'pen', fn: () => ctx.eventDialog(e) },
+    e.message_id && { label: 'İletiyi aç', icon: 'mail', fn: () => ctx.openMessage(e.message_id) },
+    'sep',
+    { label: 'Sil', icon: 'trash', danger: true, fn: async () => { try { await del('/events/' + e.id); ctx.changed(true); } catch (err) { fail(err); } } }]);
   const onDay = (events, d) => { const a = ts(d), b = a + DAY; return events.filter(e => e.start < b && Math.max(e.end, e.start + 1) > a); };
 
   function range() {
