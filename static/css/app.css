@@ -542,3 +542,9 @@ html[data-theme=dark] .map .leaflet-tile-pane { filter: invert(1) hue-rotate(180
 /* Klavye kısayolları penceresi */
 .keys { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: center; font-size: 13px; }
 .keys kbd { font: 12px/1 ui-monospace, monospace; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg2); color: var(--head); white-space: nowrap; justify-self: start; }
+
+/* Eşitleme ilerlemesi: durum çubuğu görünürken yalnız çubuğun üzerine gelince açılır (dokunmatikte ve çubuk gizliyken hep görünür). */
+@media (hover: hover) {
+  .app:not([data-status=off]) ~ .syncbar { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .12s, visibility .12s; bottom: 34px; }
+  .app:not([data-status=off]):has(.statusbar:hover) ~ .syncbar { opacity: 1; visibility: visible; }
+}

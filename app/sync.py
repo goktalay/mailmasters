@@ -147,23 +147,60 @@ def _retry_oversize(con, imap, f):
     con.commit()
 
 
+FAIL_LIMIT = 3      # bir ileti bu kadar eşitlemede alınamaz / işlenemezse atlanır
+
+
+def _strike(con, f, uid, why):
+    """Tek iletiye özgü hata: sayaç artar; sınırı aşınca ileti boş kayıtla işaretlenip bir daha denenmez. True: atlandı."""
+    key = f'sync_fail_{f["id"]}_{uid}'
+    n = int((con.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone() or ['0'])[0]) + 1
+    if n >= FAIL_LIMIT:
+        con.execute('DELETE FROM settings WHERE key=?', (key,))
+        con.execute('INSERT OR IGNORE INTO msg_loc(message_id,rfolder_id,uid) VALUES(NULL,?,?)', (f['id'], uid))
+    else:
+        con.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', (key, str(n)))
+    con.commit()
+    log.warning('ileti alınamadı (%s/%s) %s uid %s: %s', n, FAIL_LIMIT, f['path'], uid, why)
+    return n >= FAIL_LIMIT
+
+
 def _fetch_batch(con, imap, account_id, f, uids, job):
     meta = imap.meta(uids)
     limit = config.MAX_MESSAGE_BYTES
     wanted = [u for u in uids if u in meta and (not limit or meta[u]['size'] <= limit)]
     small = [u for u in wanted if meta[u]['size'] <= BIG]
-    bodies = imap.bodies(small)
-    for u in wanted:
-        if meta[u]['size'] > BIG:
+    singles = [u for u in wanted if meta[u]['size'] > BIG]
+    try:
+        bodies = imap.bodies(small)
+    except ImapError:                  # toplu istek başarısız: tek tek denenir, sorunlu ileti diğerlerini kilitlemesin
+        bodies, singles = {}, wanted
+    failed = {}
+    for u in singles:
+        try:
             bodies.update(imap.bodies([u]))
+        except ImapError as e:
+            imap.select(f['path'])     # bağlantı koptuysa burada hata verir ve eşitleme durur; ayaktaysa sorun bu iletidedir
+            failed[u] = e.detail or e.code
     for uid in uids:
         raw = bodies.get(uid)
-        if raw is not None:
+        if uid in failed:
+            if _strike(con, f, uid, failed[uid]):
+                job['skipped'] = job.get('skipped', 0) + 1
+        elif raw is not None:
             m = meta[uid]
-            mid, new = store.add_message(con, account_id, raw, seen=m['seen'], flagged=m['flagged'], fallback_date=m['internaldate'],
-                                         outgoing=int(f['role'] == 'sent'))
-            con.execute('INSERT OR REPLACE INTO msg_loc(message_id,rfolder_id,uid) VALUES(?,?,?)', (mid, f['id'], uid))
-            job['added'] += int(new)
+            con.execute('SAVEPOINT msg')
+            try:
+                mid, new = store.add_message(con, account_id, raw, seen=m['seen'], flagged=m['flagged'], fallback_date=m['internaldate'],
+                                             outgoing=int(f['role'] == 'sent'))
+                con.execute('INSERT OR REPLACE INTO msg_loc(message_id,rfolder_id,uid) VALUES(?,?,?)', (mid, f['id'], uid))
+                con.execute('RELEASE msg')
+                job['added'] += int(new)
+            except Exception as e:     # bozuk ileti: diğerlerini ve sonraki eşitlemeleri durdurmasın
+                con.execute('ROLLBACK TO msg')
+                con.execute('RELEASE msg')
+                log.exception('ileti işlenemedi a%s %s uid %s', account_id, f['path'], uid)
+                if _strike(con, f, uid, type(e).__name__):
+                    job['skipped'] = job.get('skipped', 0) + 1
         else:
             # Sınırı aşan ya da sunucunun gövdesini vermediği ileti: konumu boş kayıtla işaretlenir. Yoksa her eşitlemede yeniden
             # "bekleyen" sayılır ve ilerleme kutusu hiç kapanmaz ("0 / 2 ileti").

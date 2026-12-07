@@ -236,6 +236,33 @@ class Flow(unittest.TestCase):
             config.OLD_MESSAGE_LIMIT = old
         self.assertEqual(self.c.get('/api/search', params={'q': 'Sınırı aşan'}).json()['total'], 1)
 
+    def test_04e_broken_message_does_not_block_sync(self):
+        """İşlenemeyen tek ileti diğerlerini ve sonraki eşitlemeleri durdurmaz; üç denemeden sonra atlanır."""
+        from app import store, sync
+        box = self.world.boxes['INBOX']
+        box.add(fakemail.make('Bozuk <bozuk@baska.test>', 'demo@ornek.test', 'Bozuk ileti', 'x', None, time.time(), msgid='<bozuk-1@baska.test>'))
+        box.add(fakemail.make('Sağlam <saglam@baska.test>', 'demo@ornek.test', 'Sağlam komşu ileti', 'y', None, time.time(), msgid='<saglam-1@baska.test>'))
+        real = store.add_message
+
+        def picky(con, account_id, raw, **kw):
+            if b'bozuk-1@baska.test' in raw:
+                raise ValueError('bozuk')
+            return real(con, account_id, raw, **kw)
+        store.add_message = picky
+        try:
+            job = lambda: self.c.get('/api/jobs').json()['jobs'][str(self.acc)]   # noqa: E731
+            self.resync()
+            self.assertEqual((job()['state'], job()['total'], job()['done']), ('done', 2, 2))
+            self.assertEqual(self.c.get('/api/search', params={'q': 'Sağlam komşu'}).json()['total'], 1)   # komşusu indi
+            for n in range(sync.FAIL_LIMIT - 1):
+                self.resync()
+                self.assertEqual(job()['total'], 1)                                                         # yeniden denenir
+            self.assertEqual(job().get('skipped'), 1)
+            self.resync()
+            self.assertEqual(job()['total'], 0)                                                             # artık bekleyen görünmez
+        finally:
+            store.add_message = real
+
     def test_04c_unread_for_extension(self):
         r = self.c.get('/api/unread')
         self.assertEqual(r.json(), {'unread': self.c.get('/api/messages', params={'unread': '1'}).json()['total']})   # yalnız sayı
