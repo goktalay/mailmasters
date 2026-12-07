@@ -3,7 +3,7 @@
 import { get, post } from './api.js';
 import { mailPane } from './mailpane.js';
 import { renderTree } from './tree.js';
-import { $, btn, confirmBox, fail, fmtCount, fmtDate, h, toast } from './ui.js';
+import { $, btn, confirmBox, ctxMenu, fail, fmtCount, fmtDate, h, modal, toast } from './ui.js';
 
 const tl = n => new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(n || 0);
 const cash = (n, cur) => { try { return new Intl.NumberFormat('tr-TR', { style: 'currency', currency: cur, currencyDisplay: 'code' }).format(n); } catch { return `${n} ${cur}`; } };
@@ -75,16 +75,22 @@ export function shoppingView(ctx) {
     const total = orders.reduce((n, o) => n + (o.tl || 0), 0), miss = orders.filter(o => o.amount != null && o.tl == null).length;
     const row = o => {
       const other = o.amount != null && o.cur !== 'TRY';
-      return h('tr', { class: 'click' + (order === o.id ? ' on' : '') + (o.unread ? ' unread' : ''), onclick: () => pickOrder(o.id) },
+      const tr = h('tr', { class: 'click' + (order === o.id ? ' on' : '') + (o.unread ? ' unread' : ''), onclick: () => pickOrder(o.id) },
         h('td', { class: 'when' }, fmtDate(o.date)),
         h('td', { class: 'what' }, h('b', {}, o.title || '(konu yok)'),
           h('small', {}, [all ? names[o.vendor] || o.vendor : null, o.ref ? `No ${o.ref}` : null, o.kinds.map(k => KIND[k]).join(' + ') || null, `${o.n} ileti`].filter(Boolean).join(' · '))),
         h('td', { class: 'num' },
-          o.amount == null ? h('span', { class: 'muted', title: 'İletilerde tutar bulunamadı' }, '—')
+          o.amount == null ? h('span', { class: 'muted', title: o.fixed ? 'Tutar yok sayıldı' : 'İletilerde tutar bulunamadı (sağ tıklayıp yazabilirsiniz)' }, '—')
             : o.tl != null ? h('b', { class: 'tl' }, tl(o.tl)) : h('b', { class: 'tl', title: 'Bu gün ya da para birimi için TCMB kuru alınamadı' }, cash(o.amount, o.cur)),
           other ? h('small', { title: o.rate ? `${rateSrc(o)}, ${dayTr(o.rate_day)} bülteni` : '' },
             o.rate ? `${cash(o.amount, o.cur)} × ${o.rate.toLocaleString('tr-TR', { minimumFractionDigits: 4, maximumFractionDigits: 4 })}`
               + (o.rate_day.slice(0, 10) !== isoDay(o.date) ? ` (${dayTr(o.rate_day).slice(0, 5)} kuru)` : '') + (o.rate_day.endsWith('AMB') ? ' · AMB' : '') : 'kur yok, TL\'ye çevrilemedi') : null));
+      ctxMenu(tr, () => [
+        { label: 'Tutarı düzelt…', icon: 'pen', fn: () => fixAmount(o) },
+        { label: 'Tutarı yok say', icon: 'close', fn: () => setAmount(o, { amount: null }) },
+        o.fixed ? { label: 'İletiden okunan tutara dön', icon: 'refresh', fn: () => setAmount(o, { reset: true }) } : null,
+      ].filter(Boolean));
+      return tr;
     };
     ordersBox.replaceChildren(
       h('div', { class: 'orders-head' }, h('b', {}, `${fmtCount(orders.length)} alışveriş`), h('span', { class: 'grow' }),
@@ -92,6 +98,22 @@ export function shoppingView(ctx) {
       orders.length ? h('div', { class: 'orders-scroll' }, h('table', { class: 'grid' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Tarih'), h('th', {}, 'Alışveriş'), h('th', { class: 'num' }, 'Tutar (TL) · kur'))),
         h('tbody', {}, orders.map(row)))) : h('div', { class: 'tree-empty' }, 'Bu firmada tekil alışveriş bulunamadı.'));
+  }
+
+  async function setAmount(o, body) {
+    try { await post(`/shopping/orders/${o.id}/amount`, body); await refreshTree(); await loadOrders(true); } catch (e) { fail(e); }
+  }
+  function fixAmount(o) {
+    const amount = h('input', { type: 'text', inputMode: 'decimal', value: o.amount != null ? String(o.amount).replace('.', ',') : '', placeholder: '1249,90' });
+    const cur = h('select', {}, ['TRY', 'USD', 'EUR', 'GBP', 'CHF', 'JPY', 'CAD', 'AUD', 'SEK', 'NOK', 'DKK', 'RUB', 'SAR', 'AED', 'CNY'].map(c => h('option', { value: c, selected: (o.cur || 'TRY') === c }, c)));
+    modal({ title: 'Tutarı düzelt', body: [h('p', { class: 'muted' }, o.title || 'Alışveriş'), h('div', { class: 'fix-amount' }, amount, cur),
+      h('p', { class: 'muted' }, 'TL dışındaki tutar alışveriş günündeki kurla çevrilir.')],
+    buttons: [{ label: 'Kaydet', cls: 'primary', fn: async close => {
+      const t = amount.value.trim().replace(/\s/g, ''), n = Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t);
+      if (!(n > 0)) { toast('Geçerli bir tutar yazın', 'err'); return; }
+      close(); await setAmount(o, { amount: n, cur: cur.value });
+    } }] });
+    amount.focus();
   }
 
   function pickOrder(id) {

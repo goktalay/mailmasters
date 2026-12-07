@@ -145,8 +145,12 @@ UPDATE messages SET shop_scan=0;      -- alışveriş taraması artık iletinin 
 CREATE INDEX IF NOT EXISTS messages_msgid ON messages(message_id);     -- yazışma bağı her iletide Message-ID arar; dizinsiz bütün tablo taranıyordu
 DELETE FROM settings WHERE key='threads_built';                        -- yarım kalmış olabilecek kurulum arka planda, adım adım tamamlanır
 """,
+    13: """
+CREATE TABLE IF NOT EXISTS order_fix(id INTEGER PRIMARY KEY, amount REAL, cur TEXT DEFAULT '');   -- kullanıcının düzelttiği alışveriş tutarı (amount NULL: yok say)
+UPDATE messages SET shop_scan=0 WHERE id IN (SELECT message_id FROM purchases);                  -- tutar okuma düzeltildi: alışveriş iletileri yeniden okunur
+""",
 }
-USER_VERSION = 12
+USER_VERSION = 13
 
 _init_lock = threading.Lock()
 _ready = set()

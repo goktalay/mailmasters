@@ -62,7 +62,7 @@ _MONEY = re.compile(rf"(?<![\w.,]){_N}\s*{_C}(?![a-z])|(?<![a-z]){_C}\s*{_N}(?![
 _L_NEG = re.compile(r"ara toplam|sub-?total|kdv|(?<![a-z])vat(?![a-z])|(?<![a-z])tax|vergi|indirim|discount|kargo|shipping|kupon|iade|refund|puan|kazan|limit|bakiye|balance")
 _L_GRAND = re.compile(r"genel toplam|grand total|order total|toplam tutar|odenen tutar|odenecek tutar|odeme tutari|siparis tutari|fatura tutari|amount paid|total paid|"
                       r"total charged|tahsil edilen|amount due|total due")
-_L_TOTAL = re.compile(r"toplam|total|tutar|amount|odenen|(?<![a-z])paid|ucret|price|fiyat|bedel")
+_L_TOTAL = re.compile(r"toplam|total|tutar|amount|odenen|(?<![a-z])paid")          # "fiyat / price" kalem fiyatıdır, toplam değil
 WINDOW = 21 * 86400           # numarasız kargo / fatura iletisi bu süre içindeki son siparişe bağlanır
 
 
@@ -86,6 +86,8 @@ _BARE = re.compile(r"(genel toplam|grand total|order total|toplam tutar|odenen t
                    r"(?<![a-z])toplam|(?<![a-z])total)[\s:=]{0,6}(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})(?![\d.,%])")
 _CELL = re.compile(r"(?i)</(td|th|div|p|li|tr|span|b|strong)>")
 HTML_MAX = 30000
+_SYMBOLS = {'$', 'us$', '€', '£', '¥', '₺'}
+UNLABELED_MAX = 250_000
 
 
 def tidy(text, limit=MAX_TEXT):
@@ -96,9 +98,18 @@ def tidy(text, limit=MAX_TEXT):
 def money(text):
     """Metindeki en güvenilir tutar: (tutar, para birimi, güven) ya da None. Güven: 3 genel toplam, 2 toplam, 0 etiketsiz, -1 ara toplam / vergi / kargo."""
     t = fold(tidy(text, HTML_MAX))
-    best = None
-    for m in _MONEY.finditer(t):
+    best, pos = None, 0
+    while True:
+        m = _MONEY.search(t, pos)
+        if not m:
+            break
+        pos = m.end()
         num, cur = (m[1], m[2]) if m[1] else (m[4], m[3])
+        if m[1] and cur in _SYMBOLS and t[m.end():m.end() + 2].lstrip()[:1].isdigit():
+            pos = m.start(2)                               # "2615035 $99.00": simge sonraki sayıya aittir; baştaki sayı bir numaradır
+            continue
+        if num.isdigit() and len(num) >= 7:                # ayırıcısız uzun sayı: ürün / sipariş / müşteri numarası
+            continue
         try:
             val = number(num)
         except ValueError:
@@ -109,6 +120,8 @@ def money(text):
         ends = [max((x.end() for x in rx.finditer(before)), default=-1) for rx in (_L_NEG, _L_GRAND, _L_TOTAL)]
         top = max(ends)
         conf = 0 if top < 0 else -1 if ends[0] == top else 3 if ends[1] == top else 2
+        if conf <= 0 and val > UNLABELED_MAX:              # "toplam" etiketi olmayan çok büyük tutar: kampanya, limit, çekiliş… alışveriş tutarı sayılmaz
+            continue
         cand = (conf, val, CURS.get(cur, cur.upper()))
         if best is None or cand[:2] > best[:2]:
             best = cand
@@ -246,14 +259,17 @@ def build_orders(con, fetch=True):
         o['kinds'].add(r['kind'])
         o['threads'].add(r['thread_id'])
         o['last'] = max(o['last'], r['date'] or 0)
+    fixes = {r['id']: r for r in con.execute('SELECT id, amount, cur FROM order_fix')}
     # Kurlar önce ve yazma kilidi tutulmadan alınır: her bülten ayrı ayrı kaydedilir, ağ beklerken veritabanı kilitli kalmaz.
     state = {}
     for o in orders:
         priced = [m for m in o['msgs'] if m['amount'] is not None]
         o['best'] = max(priced, key=lambda m: (m['ascore'], m['score'] >= EVIDENCE, -m['date'])) if priced else None
-        if o['best'] and o['best']['cur'] != 'TRY':
+        fix = fixes.get(o['msgs'][0]['id'])
+        cur0 = (fix['cur'] or 'TRY') if fix is not None and fix['amount'] is not None else '' if fix is not None else o['best']['cur'] if o['best'] else ''
+        if cur0 and cur0 != 'TRY':
             try:
-                fx.rate(con, o['msgs'][0]['date'], o['best']['cur'], state, fetch)
+                fx.rate(con, o['msgs'][0]['date'], cur0, state, fetch)
                 con.commit()
             except Exception:                                      # kur alınamaması alışveriş listesini engellemez
                 log.exception('kur alınırken hata')
@@ -265,6 +281,9 @@ def build_orders(con, fetch=True):
         first = o['msgs'][0]
         lead = next((m for m in o['msgs'] if m['kind'] == 'order'), first)
         best = o['best']
+        fix = fixes.get(first['id'])
+        if fix is not None:                                # kullanıcının düzelttiği tutar (amount None: tutar yok sayılır)
+            best = {'amount': fix['amount'], 'cur': fix['cur'] or 'TRY'} if fix['amount'] is not None else None
         amount, cur, rate, rday, tl = (best['amount'], best['cur'], None, '', None) if best else (None, '', None, '', None)
         if best and cur == 'TRY':
             tl = amount
@@ -292,7 +311,7 @@ def orders(con, vendor=None):
     """Tekil alışverişler, yeniden eskiye: [{'id', 'vendor', 'ref', 'title', 'date', 'n', 'unread', 'kinds', 'amount', 'cur', 'rate', 'rate_day', 'tl'}]"""
     w, a = ('WHERE o.vendor=?', [vendor]) if vendor else ('', [])
     return [dict(r) | {'kinds': [k for k in r['kinds'].split(',') if k]} for r in con.execute(
-        'SELECT o.*, (SELECT COUNT(*) FROM purchases p JOIN messages m ON m.id=p.message_id WHERE p.order_id=o.id AND m.deleted=0 AND m.seen=0) unread '
+        'SELECT o.*, (o.id IN (SELECT id FROM order_fix)) fixed, (SELECT COUNT(*) FROM purchases p JOIN messages m ON m.id=p.message_id WHERE p.order_id=o.id AND m.deleted=0 AND m.seen=0) unread '
         f'FROM orders o {w} ORDER BY o.date DESC, o.id DESC LIMIT 2000', a)]
 
 

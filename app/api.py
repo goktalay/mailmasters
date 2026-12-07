@@ -1094,6 +1094,28 @@ def shopping_orders(vendor: str = '', c: Ctx = Depends(ctx)):
     return {'orders': shopping.orders(c.con, vendor.lower()[:255] or None)}
 
 
+@router.post('/shopping/orders/{order_id}/amount')
+def shopping_order_amount(order_id: int, body: dict = Body(...), c: Ctx = Depends(ctx)):
+    """Alışverişin tutarını elle düzeltir ({amount, cur}), yok sayar ({amount: null}) ya da iletiden okunana döner ({reset: true})."""
+    if not c.con.execute('SELECT 1 FROM orders WHERE id=?', (order_id,)).fetchone():
+        raise Err(404, 'not_found', 'Alışveriş bulunamadı')
+    if body.get('reset'):
+        c.con.execute('DELETE FROM order_fix WHERE id=?', (order_id,))
+    else:
+        amount, cur = body.get('amount'), str(body.get('cur') or 'TRY').upper()[:3]
+        if amount is not None:
+            try:
+                amount = float(amount)
+            except (TypeError, ValueError):
+                raise Err(422, 'invalid', 'Tutar sayı olmalı')
+            if not 0 < amount < 1e9 or not (len(cur) == 3 and cur.isalpha()):
+                raise Err(422, 'invalid', 'Tutar ya da para birimi geçersiz')
+        c.con.execute('INSERT OR REPLACE INTO order_fix(id,amount,cur) VALUES(?,?,?)', (order_id, amount, cur if amount is not None else ''))
+    c.con.commit()
+    shopping.build_orders(c.con)
+    return {'ok': True}
+
+
 @router.post('/shopping/scan')
 def shopping_scan(body: dict = Body(default={}), c: Ctx = Depends(ctx)):
     if body.get('ai') and not aijson.key_if_enabled(c.con):

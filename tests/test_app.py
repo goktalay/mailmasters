@@ -53,6 +53,11 @@ class Units(unittest.TestCase):
         self.assertEqual(shopping.money('Total: €199.00 (shipping 10.00 EUR)'), (199.0, 'EUR', 2))
         self.assertEqual(shopping.money('Ödeme tutarı 45.50 GBP'), (45.5, 'GBP', 3))
         self.assertIsNone(shopping.money('Siparişiniz 3 gün içinde teslim edilir'))
+        self.assertEqual(shopping.money('Product ID Price\nGeran-4 2615035 $99.00 PENDING\nStation 2340698 $119.00\nOrlan 2000271 $129.00'), (129.0, 'USD', 0))   # ürün numarası tutar değildir
+        self.assertEqual(shopping.money('Müşteri no 48213377 TL hesabınız. Toplam: 85,50 TL'), (85.5, 'TRY', 2))
+        self.assertEqual(shopping.money('1.000.000 TL değerinde çekiliş! Ürün 249,90 TL'), (249.9, 'TRY', 0))                                              # etiketsiz dev tutar sayılmaz
+        self.assertEqual(shopping.money('Genel toplam: 1.250.000,00 TL'), (1250000.0, 'TRY', 3))
+        self.assertEqual(shopping.money('Fiyat 99.00 $ ve 12 €'), (99.0, 'USD', 0))
         self.assertEqual(shopping.money('Ürün\n\n      Toplam   \n\n\t\t   1.249,90\xa0TL'), (1249.9, 'TRY', 2))                   # tablo biçimli ileti
         self.assertEqual(shopping.money('Genel Toplam: 3.480,00\nKDV: 580,00'), (3480.0, 'TRY', 1))                            # para birimi yazılmamış
         self.assertEqual(shopping.money('x ' * 12000 + 'Order total: $59.99'), (59.99, 'USD', 3))                             # uzun iletinin sonundaki toplam
@@ -832,6 +837,21 @@ class Flow(unittest.TestCase):
             shopping.build_orders(con)
             fx.fetch_day = real[0]
             con.close()
+        fx.fetch_day = bulletin                                                                                               # elle düzeltme: tutar ve para birimi değişir, kur yine o günün kuru
+        try:
+            oid = na[0]['id']
+            self.assertEqual(self.c.post(f'/api/shopping/orders/{oid}/amount', headers=H, json={'amount': 'x'}).status_code, 422)
+            self.c.post(f'/api/shopping/orders/{oid}/amount', headers=H, json={'amount': 100, 'cur': 'usd'})
+            o = self.c.get('/api/shopping/orders', params={'vendor': 'nordicaudio.eu'}).json()['orders'][0]
+            self.assertEqual((o['amount'], o['cur'], o['rate'], o['tl'], o['fixed']), (100.0, 'USD', 42.09, 4209.0, 1))
+            self.c.post(f'/api/shopping/orders/{oid}/amount', headers=H, json={'amount': None})
+            o = self.c.get('/api/shopping/orders', params={'vendor': 'nordicaudio.eu'}).json()['orders'][0]
+            self.assertEqual((o['amount'], o['tl']), (None, None))
+            self.c.post(f'/api/shopping/orders/{oid}/amount', headers=H, json={'reset': True})
+            o = self.c.get('/api/shopping/orders', params={'vendor': 'nordicaudio.eu'}).json()['orders'][0]
+            self.assertEqual((o['amount'], o['cur'], o['tl'], o['fixed']), (199.0, 'EUR', 9768.91, 0))
+        finally:
+            fx.fetch_day = real[0]
         n = len(asked)
         self.c.post('/api/shopping/hidden', headers=H, json={'vendor': 'devtools.dev'})                                       # yeniden kurulur, kur yeniden sorulmaz
         self.assertEqual(len(asked), n)

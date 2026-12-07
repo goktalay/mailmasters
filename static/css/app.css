@@ -644,3 +644,6 @@ html[data-theme=dark] .map .leaflet-tile-pane { filter: invert(1) hue-rotate(180
 
 .map-note.err { border-left: 3px solid var(--err, #e5484d); padding-left: 9px; }
 .map-note.err b { color: var(--err, #e5484d); }
+
+.fix-amount { display: flex; gap: 8px; }
+.fix-amount input { flex: 1; min-width: 0; }
