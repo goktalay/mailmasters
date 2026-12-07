@@ -699,6 +699,29 @@ def attachment_entries(att_id: int, entry: int | None = None, c: Ctx = Depends(c
     return out
 
 
+HTML_PAGE_MAX = 8 * 1024 * 1024
+
+
+@router.get('/attachments/{att_id}/entry/{entry}/page')
+@router.get('/attachments/{att_id}/page')
+def attachment_page(att_id: int, entry: int | None = None, images: int = 1, c: Ctx = Depends(ctx)):
+    """HTML ekini sayfa olarak gösterir: yalıtılmış çerçeve içindir. Betikler çalışmaz, formlar gönderilemez, sayfa oturuma erişemez
+    (CSP sandbox: ayrı köken); yalnız biçim, yazı ve görseller yüklenir. Bağlantılar yeni sekmede açılır."""
+    r = _att(c, att_id, entry)
+    if _ext(r['filename']) not in ('html', 'htm', 'xhtml') and r['mime'] not in ('text/html', 'application/xhtml+xml'):
+        raise Err(415, 'no_preview', 'Bu dosya bir HTML sayfası değil')
+    data = bytes(r['data'][:HTML_PAGE_MAX])
+    try:
+        text = codecs.getincrementaldecoder('utf-8-sig')().decode(data, final=False)
+    except UnicodeDecodeError:
+        text = data.decode('cp1254', errors='replace')
+    img = 'img-src data: https: http:; media-src data:' if images else 'img-src data:'
+    return Response('<base target="_blank">' + text, media_type='text/html; charset=utf-8', headers={
+        'Content-Security-Policy': f"default-src 'none'; style-src 'unsafe-inline'; {img}; font-src data:; form-action 'none'; base-uri 'none'; "
+                                   'sandbox allow-popups allow-popups-to-escape-sandbox',
+        'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=600'})
+
+
 @router.get('/attachments/{att_id}/entry/{entry}/raw')
 @router.get('/attachments/{att_id}/raw')
 def attachment_raw(att_id: int, entry: int | None = None, c: Ctx = Depends(ctx)):

@@ -366,7 +366,9 @@ def seed_archives(world):
         for name, data in files:
             z.writestr(name, data)
     world.boxes['INBOX'].add(make('Can Öztürk <can@firma.test>', 'demo@ornek.test', 'Proje arşivi', 'Arşivler ektedir.', None, time.time() - 30,
-                                  attachments=[('proje.zip', 'application/zip', buf.getvalue()), ('proje.rar', 'application/vnd.rar', rar4(files))], msgid='<arsiv-1@firma.test>'))
+                                  attachments=[('proje.zip', 'application/zip', buf.getvalue()), ('proje.rar', 'application/vnd.rar', rar4(files)),
+                                               ('ozet.html', 'text/html', '<html><body style="font-family:sans-serif"><h1 style="color:#0a7">Proje özeti</h1><p>Sayfa olarak görünen ek.</p>'
+                                                '<script>document.title="CALISTI";alert(1)</script><a href="https://example.com">bağlantı</a></body></html>'.encode())], msgid='<arsiv-1@firma.test>'))
 
 
 def seed_shopping(world):

@@ -2,7 +2,7 @@
 // HTML / SVG gibi dosyalar yalnız kaynak metni olarak gösterilir, asla çalıştırılmaz.
 import { get } from './api.js';
 import { showTranslation } from './translate.js';
-import { btn, fmtSize, h, icon, iconBtn, modal } from './ui.js';
+import { btn, fmtSize, h, icon, iconBtn, modal, store } from './ui.js';
 
 const EXT = {
   png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image', bmp: 'image', ico: 'image', avif: 'image', pdf: 'pdf',
@@ -28,6 +28,7 @@ export function previewKind(f) {
   if (MODEL.has(ext)) return 'model';
   if (OFFICE.has(ext)) return 'office';
   if (ARCHIVE.has(ext) || ARCHIVE_MIME.has(mime)) return 'archive';
+  if (ext === 'html' || ext === 'htm' || ext === 'xhtml' || mime === 'text/html') return 'html';
   return MIME[mime] || EXT[ext] || (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml' || TEXT.has(ext) ? 'text' : 'raw');
 }
 
@@ -35,7 +36,7 @@ const TR_IMAGE = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
 /** Çevrilebilen ön izlemeler: metin, Office belgesi, PDF ve içinde yazı olabilecek görseller. */
 export function canTranslate(f) {
   const kind = previewKind(f);
-  return kind === 'text' || kind === 'office' || kind === 'pdf' || (kind === 'image' && TR_IMAGE.has(extOf(f)));
+  return kind === 'text' || kind === 'html' || kind === 'office' || kind === 'pdf' || (kind === 'image' && TR_IMAGE.has(extOf(f)));
 }
 /** Ön izleme alanında dosyanın çevirisini gösterir; "Özgün" ön izlemeyi yeniden çizer. */
 export async function translatePreview(stage, f) {
@@ -133,6 +134,14 @@ export async function renderPreview(stage, f) {
     else if (kind === 'audio') stage.replaceChildren(h('audio', { src: url + '?inline=1', controls: true }));
     else if (kind === 'video') stage.replaceChildren(h('video', { src: url + '?inline=1', controls: true }));
     else if (kind === 'text') { wait(); await textView(); }
+    else if (kind === 'html') {
+      // Sayfa yalıtılmış çerçevede açılır: betik çalışmaz, form gönderilemez, oturuma erişemez. "Kaynak" düz metni gösterir.
+      const page = () => put(h('iframe', { sandbox: 'allow-popups allow-popups-to-escape-sandbox', referrerPolicy: 'no-referrer', title: f.filename || 'HTML sayfası',
+        src: '/api' + base + '/page' + (store.get('img.block', false) ? '?images=0' : '') }), bar('Kaynağı göster', source));
+      const source = async () => { wait(); await textView(); if (current()) stage.append(bar('Sayfa olarak göster', page)); };
+      const bar = (label, fn) => h('div', { class: 'preview-note html-bar' }, h('span', { class: 'grow' }, 'Güvenlik için sayfadaki betikler ve formlar çalıştırılmaz.'), btn(label, fn, 'small'));
+      page();
+    }
     else if (kind === 'office') {
       wait('Belge hazırlanıyor…');
       const res = await fetch('/api' + base + '/pdf', { credentials: 'same-origin' });       // ilk açılışta dönüştürülür, sonra önbellekten gelir

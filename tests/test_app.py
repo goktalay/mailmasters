@@ -694,6 +694,27 @@ class Flow(unittest.TestCase):
         if not preview.libarchive:
             self.assertEqual(self.c.get(f"/api/attachments/{files['proje.rar']}/entries").status_code, 415)
 
+    def test_08h_html_attachment_as_page(self):
+        """HTML eki sayfa olarak gösterilir ama yalıtılmıştır: betik ve form çalışmaz, ayrı kökendedir; indirme hâlâ dosya olarak iner."""
+        page = '<html><body><h1>Teklif sayfası</h1><script>alert(1)</script><form action="https://kotu.test"><input name="p"></form></body></html>'
+        self.world.boxes['INBOX'].add(fakemail.make('Web <web@baska.test>', 'demo@ornek.test', 'Sayfa eki', 'ektedir', None, time.time(),
+                                                    attachments=[('sayfa.html', 'text/html', page.encode())], msgid='<sayfa-1@baska.test>'))
+        self.resync()
+        aid = self.c.get('/api/attachments', params={'q': 'sayfa.html'}).json()['files'][0]['id']
+        r = self.c.get(f'/api/attachments/{aid}/page')
+        csp = r.headers['content-security-policy']
+        self.assertTrue(r.headers['content-type'].startswith('text/html'))
+        self.assertIn('Teklif sayfası', r.text)
+        self.assertIn("default-src 'none'", csp)
+        self.assertIn("form-action 'none'", csp)
+        self.assertRegex(csp, r'sandbox allow-popups allow-popups-to-escape-sandbox$')                       # allow-scripts / allow-same-origin / allow-forms yok
+        self.assertNotIn('script-src', csp)
+        self.assertNotIn('http', self.c.get(f'/api/attachments/{aid}/page', params={'images': 0}).headers['content-security-policy'])
+        down = self.c.get(f'/api/attachments/{aid}/download', params={'inline': 1})
+        self.assertFalse(down.headers['content-type'].startswith('text/html'))                               # doğrudan adres sayfa olarak açılmaz
+        other = self.c.get('/api/attachments', params={'q': 'proje.zip'}).json()['files'][0]['id']
+        self.assertEqual(self.c.get(f'/api/attachments/{other}/page').status_code, 415)
+
     def test_08d_shopping(self):
         """Yalnız gerçekten alışveriş yapılan firmalar listelenir; reklamlar ne firma üretir ne de firmanın iletilerinde görünür."""
         files = self.c.get('/api/attachments').json()['total']

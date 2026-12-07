@@ -589,3 +589,8 @@ html[data-theme=dark] .map .leaflet-tile-pane { filter: invert(1) hue-rotate(180
   .arc { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(60px, 30%) minmax(0, 1fr); }
   .arc-tree { border-right: 0; border-bottom: 1px solid var(--line); }
 }
+
+/* HTML eki sayfa olarak */
+.preview-stage .html-bar { display: flex; align-items: center; gap: 10px; flex: none; }
+.preview-stage:has(> .html-bar) > iframe { flex: 1; height: auto; min-height: 0; }
+.preview-stage:has(> .html-bar) > pre { flex: 1; min-height: 0; overflow: auto; align-self: stretch; }
