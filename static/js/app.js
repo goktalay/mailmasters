@@ -19,7 +19,17 @@ const VIEWS = [
 ];
 const app = $('#app');
 let statusbar = null, user = null, view = null, viewName = '', accountsCache = null, changeTimer = 0, changeFull = false, pollTimer = 0;
-const running = new Set();
+const running = new Set(), seenRun = {};
+let polled = false;
+let fresh = 0;       // eşitlemeyle gelen, listeye henüz yansıtılmamış ileti sayısı
+
+/** Yeni ileti gelince liste kendiliğinden yenilenmez (seçimler bozulmasın); üstte "Tümünü yenile" düğmesi çıkar. */
+function setFresh(n) {
+  fresh = n;
+  const b = $('#btn-fresh');
+  b.hidden = !n;
+  if (n) { b.replaceChildren(icon('refresh'), `${n} yeni ileti · Tümünü yenile`); b.title = 'Listeleri yeni iletilerle yenile'; }
+}
 
 const ctx = {
   pane: name => { app.dataset.pane = name; },
@@ -48,6 +58,7 @@ async function go(name, args) {
   store.set('view', viewName);
   document.querySelectorAll('#rail button').forEach(b => b.classList.toggle('on', b.dataset.view === viewName));
   ctx.pane('list');
+  setFresh(0);                       // yeni görünüm zaten güncel veriyle açılır
   view = def[3](ctx);
   try { await view.mount(args); } catch (e) { fail(e); }
 }
@@ -75,14 +86,18 @@ function schedulePoll(ms) { clearTimeout(pollTimer); pollTimer = setTimeout(poll
 async function poll() {
   let jobs;
   try { jobs = (await get('/jobs')).jobs; } catch { schedulePoll(30000); return; }
-  let active = false, finished = 0;
+  let active = false, finished = 0, added = 0;
   drawSync(jobs);
   for (const [id, j] of Object.entries(jobs)) {
+    // Biten iş, başlangıç zamanından tanınır: iki yoklama arasında başlayıp biten kısa eşitlemeler de yakalanır.
     if (j.state === 'running') { active = true; running.add(id); }
-    else if (running.delete(id)) { finished++; if (j.state === 'done' && j.added) toast(`${j.added} yeni ileti indirildi`, 'ok'); }
+    else if (running.delete(id) || (polled && seenRun[id] !== j.started)) { finished++; if (j.state === 'done' && j.added) added += j.added; }
+    if (j.state !== 'running') seenRun[id] = j.started;
   }
+  polled = true;
   if (finished) statusbar?.refresh();
-  if (active || finished) { accountsCache = null; view?.refreshTree(finished > 0 && viewName !== 'search').catch(() => {}); }
+  if (added) setFresh(fresh + added);
+  if (active || finished) { accountsCache = null; view?.refreshTree(false).catch(() => {}); }      // yalnız ağaçtaki sayılar; açık liste ve seçimler yerinde kalır
   schedulePoll(active ? 2500 : 30000);
 }
 
@@ -147,6 +162,7 @@ async function boot() {
   });
   $('#btn-theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
   $('#btn-compose').addEventListener('click', () => ctx.compose({}));
+  $('#btn-fresh').addEventListener('click', () => { setFresh(0); accountsCache = null; view?.refreshTree(true).catch(fail); });
   document.addEventListener('keydown', e => {                       // genel kısayollar (liste kısayolları mailpane.js içinde)
     if (!user || !keyFree(e)) return;
     const act = { n: () => ctx.compose({}), '/': () => $('#searchbar').q.focus(), '?': shortcutsDialog }[e.key.length === 1 ? e.key.toLocaleLowerCase('en') : e.key];

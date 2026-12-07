@@ -548,3 +548,8 @@ html[data-theme=dark] .map .leaflet-tile-pane { filter: invert(1) hue-rotate(180
   .app:not([data-status=off]) ~ .syncbar { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .12s, visibility .12s; bottom: 34px; }
   .app:not([data-status=off]):has(.statusbar:hover) ~ .syncbar { opacity: 1; visibility: visible; }
 }
+
+/* Eşitlemeyle gelen yeni iletiler: liste kendiliğinden yenilenmez, bu düğmeyle yenilenir */
+.top .fresh { flex: none; white-space: nowrap; border-color: var(--acc); color: var(--acc); }
+.top .fresh[hidden] { display: none; }
+@media (max-width: 760px) { .top .fresh { position: fixed; top: 54px; left: 50%; transform: translateX(-50%); z-index: 40; background: var(--card); box-shadow: var(--shadow); } }
