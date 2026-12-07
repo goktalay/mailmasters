@@ -154,6 +154,20 @@ def _connect(path):
     return con
 
 
+def _migrate(con, script):
+    """Geçiş adımını tümce tümce uygular. Yarıda kalmış bir geçişin yinelenen tümceleri (sütun / tablo / dizin zaten var) atlanır."""
+    lines = [ln.split('--')[0] for ln in script.splitlines()]
+    for stmt in ' '.join(lines).split(';'):
+        if not stmt.strip():
+            continue
+        try:
+            con.execute(stmt)
+        except sqlite3.OperationalError as e:
+            if 'duplicate column name' not in str(e) and 'already exists' not in str(e):
+                raise
+    con.commit()
+
+
 def central():
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     path = config.DATA_DIR / 'central.db'
@@ -181,10 +195,9 @@ def user_db(user_id):
                 con.executescript(USER_SCHEMA)
             for v in sorted(USER_MIGRATIONS):
                 if have < v:
-                    con.executescript(USER_MIGRATIONS[v])
-            if have < USER_VERSION:
-                con.execute(f'PRAGMA user_version={USER_VERSION}')
-                con.commit()
+                    _migrate(con, USER_MIGRATIONS[v])
+                    con.execute(f'PRAGMA user_version={v}')            # her adım kendi sürümünü yazar: yarıda kalan geçiş baştan başlamaz
+                    con.commit()
             con.close()
             _ready.add(path)
     return _connect(path)

@@ -64,6 +64,20 @@ class Units(unittest.TestCase):
                                   '<Currency Kod="JPY"><Unit>100</Unit><ForexSelling>28.5</ForexSelling></Currency><Currency Kod="XDR"><Unit>1</Unit><ForexSelling></ForexSelling></Currency></Tarih_Date>'),
                          {'USD': 42.2, 'JPY': 0.285})
 
+    def test_migration_resumes(self):
+        """Yarıda kalmış bir geçiş (sütunlar eklenmiş, sürüm yazılmamış) yeniden açılışta hata vermeden tamamlanır."""
+        import sqlite3
+        from app import db
+        con = sqlite3.connect(':memory:')
+        con.executescript(db.USER_SCHEMA)
+        for v in sorted(db.USER_MIGRATIONS):
+            db._migrate(con, db.USER_MIGRATIONS[v])
+        for v in sorted(db.USER_MIGRATIONS):
+            db._migrate(con, db.USER_MIGRATIONS[v])                          # ikinci kez: zaten var olanlar atlanır
+        self.assertIn('order_id', [r[1] for r in con.execute('PRAGMA table_info(purchases)')])
+        with self.assertRaises(sqlite3.OperationalError):
+            db._migrate(con, 'ALTER TABLE olmayan ADD COLUMN x INT;')        # gerçek hatalar yutulmaz
+
     def test_fts_query(self):
         self.assertEqual(store.fts_query('fatura "2024" OR'), '"fatura"* "2024"* "OR"*')
         self.assertEqual(store.fts_query('  ***  '), '')

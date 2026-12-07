@@ -210,19 +210,25 @@ def build_orders(con, fetch=True):
         o['kinds'].add(r['kind'])
         o['threads'].add(r['thread_id'])
         o['last'] = max(o['last'], r['date'] or 0)
+    # Kurlar önce ve yazma kilidi tutulmadan alınır: her bülten ayrı ayrı kaydedilir, ağ beklerken veritabanı kilitli kalmaz.
+    state = {}
+    for o in orders:
+        priced = [m for m in o['msgs'] if m['amount'] is not None]
+        o['best'] = max(priced, key=lambda m: (m['ascore'], m['score'] >= EVIDENCE, -m['date'])) if priced else None
+        if o['best'] and o['best']['cur'] != 'TRY':
+            fx.rate(con, o['msgs'][0]['date'], o['best']['cur'], state, fetch)
+            con.commit()
     con.execute('DELETE FROM orders')
     con.execute('UPDATE purchases SET order_id=NULL WHERE order_id IS NOT NULL')
-    state = {}
     for o in orders:
         first = o['msgs'][0]
         lead = next((m for m in o['msgs'] if m['kind'] == 'order'), first)
-        priced = [m for m in o['msgs'] if m['amount'] is not None]
-        best = max(priced, key=lambda m: (m['ascore'], m['score'] >= EVIDENCE, -m['date'])) if priced else None
+        best = o['best']
         amount, cur, rate, rday, tl = (best['amount'], best['cur'], None, '', None) if best else (None, '', None, '', None)
         if best and cur == 'TRY':
             tl = amount
         elif best:
-            got = fx.rate(con, first['date'], cur, state, fetch)
+            got = fx.rate(con, first['date'], cur, state, False)          # yukarıda alındı; burada yalnız bellekten
             if got:
                 rate, rday = got
                 tl = round(amount * rate, 2)

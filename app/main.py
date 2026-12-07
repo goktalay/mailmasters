@@ -45,7 +45,11 @@ async def _err(request: Request, e: Err):
 @app.exception_handler(Exception)
 async def _crash(request: Request, e: Exception):
     logging.getLogger('mailmasters').exception('beklenmeyen hata: %s %s', request.method, request.url.path)
-    return JSONResponse({'code': 'server_error', 'message': f'Beklenmeyen sunucu hatası ({type(e).__name__}). Lütfen yeniden deneyin.'}, status_code=500)
+    import sqlite3
+    if isinstance(e, sqlite3.OperationalError) and 'locked' in str(e):          # arka plandaki tarama / eşitleme yazarken: geçici
+        return JSONResponse({'code': 'busy', 'message': 'Veritabanı şu an meşgul (arka planda tarama sürüyor). Birkaç saniye sonra yeniden deneyin.'}, status_code=503)
+    detail = f'{type(e).__name__}: {str(e)[:120]}' if isinstance(e, sqlite3.Error) else type(e).__name__          # SQLite iletisi veri içermez; tanı için gösterilir
+    return JSONResponse({'code': 'server_error', 'message': f'Beklenmeyen sunucu hatası ({detail}). Lütfen yeniden deneyin.'}, status_code=500)
 
 
 @app.middleware('http')
