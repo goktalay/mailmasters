@@ -10,11 +10,12 @@ os.environ.update(MM_DATA_DIR=_tmp, MM_DEV_LOGIN='1', MM_ALLOW_PRIVATE_HOSTS='1'
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import ai, config, imapc, mailparse, preview, security, store, sync  # noqa: E402
+from app import ai, config, fx, imapc, mailparse, preview, security, store, sync  # noqa: E402
 from app.main import app  # noqa: E402
 from tests import fakemail  # noqa: E402
 
 H = {'X-MM': '1'}
+fx.fetch_day = lambda day: None                 # sınamalar TCMB'ye gitmez; kur gereken sınama kendi bültenini verir
 
 
 def wait(cond, timeout=15):
@@ -42,6 +43,22 @@ class Units(unittest.TestCase):
         self.assertTrue(any(a['inline'] and a['cid'] == 'logo1' for a in p['attachments']))
         self.assertEqual(mailparse.parse(b'bozuk veri \xff\xfe')['subject'], '')
         self.assertIn('zengin metin', mailparse.html_to_text('<style>x{}</style><p>zengin <b>metin</b></p><script>alert(1)</script>'))
+
+    def test_money(self):
+        from app import shopping
+        self.assertEqual([shopping.number(x) for x in ('1.249,90', '1,249.90', '290.00', '1.249', '12,5', '1.234.567', '45', '1,188.00')],
+                         [1249.9, 1249.9, 290.0, 1249.0, 12.5, 1234567.0, 45.0, 1188.0])
+        self.assertEqual(shopping.money('Ara toplam: 100 TL\nKDV: 20 TL\nGenel Toplam: 120,00 TL'), (120.0, 'TRY', 3))
+        self.assertEqual(shopping.money('Amount paid: $290.00'), (290.0, 'USD', 3))
+        self.assertEqual(shopping.money('Total: €199.00 (shipping 10.00 EUR)'), (199.0, 'EUR', 2))
+        self.assertEqual(shopping.money('Ödeme tutarı 45.50 GBP'), (45.5, 'GBP', 3))
+        self.assertIsNone(shopping.money('Siparişiniz 3 gün içinde teslim edilir'))
+        self.assertEqual(shopping.order_ref('Siparişiniz alındı', 'Sipariş No: 48213377'), '48213377')
+        self.assertEqual(shopping.order_ref('Your order NA-20418 has shipped', ''), 'NA-20418')
+        self.assertEqual(shopping.order_ref('Siparişiniz hazırlanıyor', 'siparişiniz yarın teslim edilecek'), '')
+        self.assertEqual(fx.parse('<Tarih_Date><Currency Kod="USD" CurrencyCode="USD"><Unit>1</Unit><ForexBuying>42.1</ForexBuying><ForexSelling>42.2</ForexSelling></Currency>'
+                                  '<Currency Kod="JPY"><Unit>100</Unit><ForexSelling>28.5</ForexSelling></Currency><Currency Kod="XDR"><Unit>1</Unit><ForexSelling></ForexSelling></Currency></Tarih_Date>'),
+                         {'USD': 42.2, 'JPY': 0.285})
 
     def test_fts_query(self):
         self.assertEqual(store.fts_query('fatura "2024" OR'), '"fatura"* "2024"* "OR"*')
@@ -715,6 +732,48 @@ class Flow(unittest.TestCase):
         other = self.c.get('/api/attachments', params={'q': 'proje.zip'}).json()['files'][0]['id']
         self.assertEqual(self.c.get(f'/api/attachments/{other}/page').status_code, 415)
 
+    def test_08k_orders(self):
+        """Sipariş + kargo + fatura tek alışveriştir; yabancı para o günkü kurla TL'ye çevrilir, tatilde son bültenin kuru kullanılır."""
+        import datetime
+        base = datetime.datetime(2026, 11, 7, 12, tzinfo=fx.TR).timestamp()               # cumartesi: 7 Kasım 2026
+        fakemail.seed_orders(self.world, base)
+        self.resync()
+        asked = []
+
+        def bulletin(day):
+            asked.append(day.isoformat())
+            return None if day.weekday() >= 5 else {'USD': 42.0 + day.day / 100, 'EUR': 49.0 + day.day / 100, 'JPY': 0.28}
+        real, fx.fetch_day = fx.fetch_day, bulletin
+        try:
+            wait(lambda: self.c.get('/api/shopping').json()['job']['state'] != 'running')
+            self.c.post('/api/shopping/scan', headers=H, json={})
+            self.assertTrue(wait(lambda: self.c.get('/api/shopping').json()['job']['state'] == 'done'))
+        finally:
+            fx.fetch_day = real
+        vs = {v['vendor']: v for v in self.c.get('/api/shopping').json()['vendors']}
+        ev = vs['evelektronigi.com.tr']
+        self.assertEqual((ev['orders'], ev['total_tl'], ev['no_rate']), (2, 11148.9, 0))
+        orders = self.c.get('/api/shopping/orders', params={'vendor': 'evelektronigi.com.tr'}).json()['orders']
+        self.assertEqual([(o['ref'], o['n'], o['kinds'], o['amount'], o['cur'], o['tl']) for o in orders],
+                         [('EV-771955', 1, ['order'], 649.9, 'TRY', 649.9), ('EV-771203', 3, ['order', 'ship', 'invoice'], 10499.0, 'TRY', 10499.0)])
+        mails = self.c.get('/api/messages', params={'order': orders[1]['id']}).json()['messages']
+        self.assertEqual(sorted(m['subject'] for m in mails), ['E-faturanız', 'Kargonuz yola çıktı', 'Siparişiniz alındı'])     # reklam iletisi yok
+        na = self.c.get('/api/shopping/orders', params={'vendor': 'nordicaudio.eu'}).json()['orders']
+        self.assertEqual(len(na), 1)
+        self.assertEqual((na[0]['n'], na[0]['amount'], na[0]['cur'], na[0]['rate'], na[0]['rate_day'], na[0]['tl']), (2, 199.0, 'EUR', 49.09, '2026-11-09', 9768.91))
+        dv = self.c.get('/api/shopping/orders', params={'vendor': 'devtools.dev'}).json()['orders'][0]                       # 15 Kasım pazar → cuma bülteni
+        self.assertEqual((dv['amount'], dv['cur'], dv['rate'], dv['rate_day'], dv['tl']), (1188.0, 'USD', 42.13, '2026-11-13', 50050.44))
+        self.assertIn('2026-11-14', asked)
+        uh = vs['uzayhosting.net']                                                                                            # bültende olmayan para birimi: TL'ye çevrilmez
+        self.assertEqual((uh['orders'], uh['total_tl'], uh['no_rate']), (1, 0, 1))
+        self.assertEqual(len(self.c.get('/api/shopping/orders').json()['orders']), sum(v['orders'] for v in vs.values()))
+        n = len(asked)
+        self.c.post('/api/shopping/hidden', headers=H, json={'vendor': 'devtools.dev'})                                       # yeniden kurulur, kur yeniden sorulmaz
+        self.assertEqual(len(asked), n)
+        self.assertEqual(self.c.get('/api/shopping/orders', params={'vendor': 'devtools.dev'}).json()['orders'], [])
+        self.c.post('/api/shopping/hidden', headers=H, json={'vendor': 'devtools.dev', 'hide': False})
+        self.assertEqual(self.c.get('/api/shopping/orders', params={'vendor': 'devtools.dev'}).json()['orders'][0]['tl'], 50050.44)
+
     def test_08j_link_preview(self):
         """İletideki bağlantı sunucudan getirilip ön izlenir: yönlendirme izlenir, tür ve ad bulunur, sayfa yalıtılır; iç ağ adresleri reddedilir."""
         port, stop = fakemail.serve_links()
@@ -796,8 +855,10 @@ class Flow(unittest.TestCase):
         self.resync()
         d = self.c.get('/api/shopping').json()
         self.assertEqual(d['pending'], 0)                                                                # yeni iletiler gelirken taranır
+        self.assertTrue(wait(lambda: self.c.get('/api/shopping').json()['job']['state'] == 'done'))      # tekil alışverişler arka planda kurulur
+        d = self.c.get('/api/shopping').json()
         got = {v['vendor']: (v['name'], v['count'], v['orders']) for v in d['vendors']}
-        self.assertEqual(got, {'teknomagaza.com.tr': ('Teknoloji Mağazası', 2, 1), 'bulutyazilim.io': ('Bulut Yazılım', 2, 2),
+        self.assertEqual(got, {'teknomagaza.com.tr': ('Teknoloji Mağazası', 2, 2), 'bulutyazilim.io': ('Bulut Yazılım', 2, 1),      # örnekte kargo iletisi siparişten önce tarihli
                                'kirtasiyetedarik.com': ('Kırtasiye Tedarik', 1, 1)})
         subjects = [m['subject'] for m in self.c.get('/api/messages', params={'vendor': 'teknomagaza.com.tr'}).json()['messages']]
         self.assertEqual(sorted(subjects), ['Kargonuz yola çıktı', 'Siparişiniz alındı'])                # aynı firmanın reklamı yok

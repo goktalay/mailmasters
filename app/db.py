@@ -123,8 +123,23 @@ CREATE TABLE msg_refs(ref TEXT NOT NULL, message_id INT NOT NULL REFERENCES mess
 CREATE INDEX msg_refs_ref ON msg_refs(ref);
 CREATE INDEX msg_refs_msg ON msg_refs(message_id);
 """,
+    10: """
+ALTER TABLE purchases ADD COLUMN order_id INT;                 -- tekil alışveriş (orders.id); sipariş, kargo ve fatura iletileri aynı değeri taşır
+ALTER TABLE purchases ADD COLUMN ref TEXT DEFAULT '';          -- iletideki sipariş numarası
+ALTER TABLE purchases ADD COLUMN kind TEXT DEFAULT '';         -- order | ship | invoice | other
+ALTER TABLE purchases ADD COLUMN amount REAL;                  -- iletide bulunan tutar ve para birimi (ISO)
+ALTER TABLE purchases ADD COLUMN cur TEXT DEFAULT '';
+ALTER TABLE purchases ADD COLUMN ascore INT DEFAULT 0;         -- tutarın güveni: 3 genel toplam, 2 toplam, 0 etiketsiz, -1 ara toplam / vergi / kargo
+CREATE INDEX purchases_order ON purchases(order_id);
+CREATE TABLE orders(                                           -- iletilerden türetilir, her taramada yeniden kurulur (app/shopping.py); id: ilk iletinin kimliği
+  id INTEGER PRIMARY KEY, vendor TEXT NOT NULL, ref TEXT DEFAULT '', title TEXT DEFAULT '', date INT, last INT, n INT DEFAULT 0, kinds TEXT DEFAULT '',
+  amount REAL, cur TEXT DEFAULT '', rate REAL, rate_day TEXT DEFAULT '', tl REAL);
+CREATE INDEX orders_vendor ON orders(vendor);
+CREATE TABLE fx(day TEXT NOT NULL, cur TEXT NOT NULL, rate REAL NOT NULL, src TEXT NOT NULL, PRIMARY KEY(day, cur));   -- TCMB kuru; src: bültenin günü
+UPDATE messages SET shop_scan=0 WHERE id IN (SELECT message_id FROM purchases);    -- sipariş numarası ve tutar için yeniden taranır
+""",
 }
-USER_VERSION = 9
+USER_VERSION = 10
 
 _init_lock = threading.Lock()
 _ready = set()

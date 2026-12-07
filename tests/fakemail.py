@@ -407,6 +407,26 @@ def seed_shopping(world):
         inbox.add(make(frm, world.user, subj, text, None, now - 9000 - n * 600, atts, msgid=f'<seed-shop-{n}@ornek.test>'), flags=['\\Seen'], date=now - 9000 - n * 600)
 
 
+def seed_orders(world, base=None):
+    """Tekil alışveriş denemesi: aynı siparişin onay + kargo + fatura iletileri, yabancı para birimli alışverişler, aylık faturalar."""
+    base = base or time.time() - 20 * 86400
+    day = 86400
+    items = [
+        (0, 'Ev Elektroniği <siparis@evelektronigi.com.tr>', 'Siparişiniz alındı', 'Sipariş No: EV-771203\nRobot süpürge\nAra toplam: 9.800,00 TL\nKargo: 0 TL\nGenel Toplam: 10.499,00 TL', ()),
+        (1, 'Ev Elektroniği <kargo@evelektronigi.com.tr>', 'Kargonuz yola çıktı', 'EV-771203 numaralı siparişiniz kargoya verildi. Takip numarası 5521009.', ()),
+        (3, 'Ev Elektroniği <fatura@evelektronigi.com.tr>', 'E-faturanız', 'Faturanız ektedir. Fatura no: EVF2026000431', [('efatura-431.pdf', 'application/pdf', b'%PDF-1.4 fatura')]),
+        (6, 'Ev Elektroniği <siparis@evelektronigi.com.tr>', 'Siparişiniz alındı', 'Sipariş No: EV-771955\nHEPA filtre seti\nToplam: 649,90 TL', ()),
+        (7, 'Ev Elektroniği <kampanya@evelektronigi.com.tr>', 'Süpürgelerde %30 indirim', '4.999 TL yerine 3.499 TL!', ()),
+        (2, 'Nordic Audio <orders@nordicaudio.eu>', 'Order confirmation #NA-20418', 'Thanks for your order NA-20418.\nStudio headphones\nSubtotal: 189.00 EUR\nShipping: 10.00 EUR\nTotal: €199.00', ()),
+        (5, 'Nordic Audio <orders@nordicaudio.eu>', 'Your order NA-20418 has shipped', 'Tracking: 1Z999AA10123456784', ()),
+        (8, 'Devtools Inc <billing@devtools.dev>', 'Your receipt from Devtools Inc', 'Receipt #7731-0092\nTeam plan (yearly)\nAmount paid: $1,188.00', ()),
+        (4, 'Uzay Hosting <muhasebe@uzayhosting.net>', 'Hosting faturanız', 'Fatura no: UH-2026-551\nÖdeme tutarı: 45.50 GBP', [('fatura-uh-551.pdf', 'application/pdf', b'%PDF-1.4')]),
+    ]
+    for n, (d, frm, subj, text, atts) in enumerate(items):
+        ts = base + d * day + n
+        world.boxes['INBOX'].add(make(frm, world.user, subj, text, None, ts, atts, msgid=f'<seed-order-{n}@ornek.test>'), date=ts)
+
+
 def serve_links(port=0):
     """Bağlantı ön izlemesi denemeleri için küçük bir site: PDF (indirme başlığıyla), yönlendirme, Türkçe kodlamalı sayfa, hata."""
     import http.server
@@ -465,6 +485,7 @@ if __name__ == '__main__':
     seed_archives(w)
     seed_threads(w)
     seed_links(w, serve_links(1180)[0])
+    seed_orders(w)
     if len(sys.argv) > 1:                                   # python -m tests.fakemail <klasör>: klasördeki dosyalar ek olarak gelir (ön izleme denemesi)
         files = [(n, 'application/octet-stream', open(os.path.join(sys.argv[1], n), 'rb').read()) for n in sorted(os.listdir(sys.argv[1]))]
         w.boxes['INBOX'].add(make('Zeynep Kaya <zeynep@ajans.test>', w.user, 'Örnek dosyalar', 'Dosyalar ekte.', None, time.time(), files,

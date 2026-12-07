@@ -468,6 +468,9 @@ def _where(c, p):
     if p.get('vendor'):
         w.append(f'm.id IN (SELECT message_id FROM purchases WHERE vendor=? AND score>={shopping.RELATED})')
         a.append(str(p['vendor']).lower())
+    elif _int(p.get('order')) is not None:
+        w.append('m.id IN (SELECT message_id FROM purchases WHERE order_id=?)')
+        a.append(int(p['order']))
     elif p.get('shop') == '1':
         w.append(f'm.id IN (SELECT message_id FROM purchases WHERE vendor IN ({shopping.VENDORS}))')
     if _int(p.get('project')) is not None:
@@ -1077,9 +1080,17 @@ def project_candidate_dismiss(candidate_id: int, c: Ctx = Depends(ctx)):
 @router.get('/shopping')
 def shopping_list(c: Ctx = Depends(ctx)):
     """Bir şey satın alınan firmalar (reklam gönderenler değil) ve tarama durumu."""
+    if shopping.job_state(c.uid)['state'] != 'running' and shopping.stale(c.con):          # yeni gelen / silinen iletiler: alışverişler arka planda yeniden kurulur
+        shopping.start(c.uid)
     return {'vendors': shopping.vendors(c.con), 'pending': shopping.pending(c.con), 'job': shopping.job_state(c.uid), 'ai': bool(aijson.key_if_enabled(c.con)),
             'ai_checked': c.con.execute('SELECT COUNT(*) FROM shop_ai').fetchone()[0],
             'hidden': [r['vendor'] for r in c.con.execute('SELECT vendor FROM shop_hidden ORDER BY vendor')]}
+
+
+@router.get('/shopping/orders')
+def shopping_orders(vendor: str = '', c: Ctx = Depends(ctx)):
+    """Tekil alışverişler (sipariş + kargo + fatura iletileri tek kayıt); tutarlar özgün para biriminde ve o günkü TCMB kuruyla TL olarak."""
+    return {'orders': shopping.orders(c.con, vendor.lower()[:255] or None)}
 
 
 @router.post('/shopping/scan')
@@ -1101,6 +1112,7 @@ def shopping_hide(body: dict = Body(...), c: Ctx = Depends(ctx)):
     else:
         c.con.execute('DELETE FROM shop_hidden')
     c.con.commit()
+    shopping.build_orders(c.con, fetch=False)                # firma listesi değişti: alışverişler yeniden kurulur (kur yalnız önbellekten)
     return {'ok': True}
 
 

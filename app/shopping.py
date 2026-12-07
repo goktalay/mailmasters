@@ -4,12 +4,16 @@ Her gelen ileti sunucuda kurallarla puanlanır. Kullanıcı AI'yi açıp "Yapay 
 Anthropic'e yalnız alan adı, gönderen adı ve firma başına en çok 5 konu başlığı gider. Firma, en az bir iletisinde satın alma kanıtı
 (sipariş onayı, fatura, makbuz, ödeme alındı, lisans, abonelik yenileme…) bulunan gönderen alan adıdır. Reklam iletileri — indirim,
 kampanya, "sepetinizde unuttunuz" — kanıt sayılmaz ve firmanın listesinde gösterilmez.
+
+Tekil alışveriş: aynı siparişin onay, kargo ve fatura iletileri tek kayıtta toplanır (sipariş numarası, yazışma ya da yakın tarih ile).
+Tutar iletiden okunur; TL dışındaki tutarlar alışveriş günündeki TCMB kuruyla TL'ye çevrilir (app/fx.py) ve kur ayrıca gösterilir.
 """
 import logging
 import re
 import threading
 
 from . import db as dbm
+from . import fx
 from .agenda import _AMOUNT, fold
 
 log = logging.getLogger('mailmasters.shopping')
@@ -40,6 +44,74 @@ _AD_SUBJECT = re.compile(
     r"(?<![a-z])cart(?![a-z])|yeni sezon|black friday|cyber monday|ozel teklif|hediye|(?<![a-z])kazan|bedava|ucretsiz kargo|free shipping|sizin icin|onerile|"
     r"begenebilir|kesfet|credits? inside|save \d|\d+\s*tl.{0,12}(indirim|hediye)|yorum yap|degerlendir|geri bildirim|anket|survey|feedback|review your")
 _AD_FROM = re.compile(r"kampanya|newsletter|bulten|marketing|promo|firsat|(?<![a-z])news(?![a-z])|deals|offers|pazarlama|duyuru")
+
+
+_REF = re.compile(r"(?<![a-z])(?:siparis|order|rezervasyon|booking)(?:iniz|inizin|in|unuz|unuzun)?\s*(?:no|numarasi|numaraniz|numarali|number|id|kodu|kod|referans)?"
+                  r"\s*[.:#]?\s*#?\s*([a-z0-9][a-z0-9-]{3,29})")
+_K_SHIP = re.compile(r"kargo|shipped|shipment|teslim|delivered|delivery|yola cik|dagitim|gonderildi|tracking|takip no")
+_K_INV = re.compile(r"fatura|invoice|receipt|makbuz|dekont|e-?arsiv")
+_K_ORDER = re.compile(r"siparis|order|odeme|payment|satin al|purchase|rezervasyon|booking|abonelik|subscription|lisans|license|bilet|ticket")
+CURS = {'tl': 'TRY', 'try': 'TRY', '₺': 'TRY', 'lira': 'TRY', 'usd': 'USD', 'us$': 'USD', '$': 'USD', 'dolar': 'USD', 'eur': 'EUR', 'euro': 'EUR', '€': 'EUR',
+        'gbp': 'GBP', '£': 'GBP', 'sterlin': 'GBP', 'chf': 'CHF', 'jpy': 'JPY', '¥': 'JPY', 'yen': 'JPY', 'cad': 'CAD', 'aud': 'AUD', 'sek': 'SEK', 'nok': 'NOK',
+        'dkk': 'DKK', 'rub': 'RUB', 'sar': 'SAR', 'aed': 'AED', 'cny': 'CNY', 'azn': 'AZN', 'bgn': 'BGN', 'ron': 'RON', 'kwd': 'KWD', 'qar': 'QAR'}
+_C = r"(tl|try|₺|lira|usd|us\$|\$|dolar|euro|eur|€|gbp|£|sterlin|chf|jpy|¥|yen|cad|aud|sek|nok|dkk|rub|sar|aed|cny|azn|bgn|ron|kwd|qar)"
+_N = r"(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
+_MONEY = re.compile(rf"(?<![\w.,]){_N}\s*{_C}(?![a-z])|(?<![a-z]){_C}\s*{_N}(?![\d.,]*\d)")
+_L_NEG = re.compile(r"ara toplam|sub-?total|kdv|(?<![a-z])vat(?![a-z])|(?<![a-z])tax|vergi|indirim|discount|kargo|shipping|kupon|iade|refund|puan|kazan|limit|bakiye|balance")
+_L_GRAND = re.compile(r"genel toplam|grand total|order total|toplam tutar|odenen tutar|odenecek tutar|odeme tutari|siparis tutari|fatura tutari|amount paid|total paid|"
+                      r"total charged|tahsil edilen|amount due|total due")
+_L_TOTAL = re.compile(r"toplam|total|tutar|amount|odenen|(?<![a-z])paid|ucret|price|fiyat|bedel")
+WINDOW = 21 * 86400           # numarasız kargo / fatura iletisi bu süre içindeki son siparişe bağlanır
+
+
+def number(s):
+    """'1.249,90' / '1,249.90' / '290.00' / '1.249' → sayı"""
+    if '.' in s and ',' in s:
+        dec = max(s.rfind('.'), s.rfind(','))
+        return float(re.sub(r'[.,]', '', s[:dec]) + '.' + s[dec + 1:])
+    for sep in '.,':
+        if sep in s:
+            head, tail = s.rsplit(sep, 1)
+            if len(tail) == 3 and (s.count(sep) > 1 or len(head) <= 3):       # binlik ayırıcı
+                return float(s.replace(sep, ''))
+            return float(head.replace(sep, '') + '.' + tail)
+    return float(s)
+
+
+def money(text):
+    """Metindeki en güvenilir tutar: (tutar, para birimi, güven) ya da None. Güven: 3 genel toplam, 2 toplam, 0 etiketsiz, -1 ara toplam / vergi / kargo."""
+    t = fold((text or '')[:MAX_TEXT])
+    best = None
+    for m in _MONEY.finditer(t):
+        num, cur = (m[1], m[2]) if m[1] else (m[4], m[3])
+        try:
+            val = number(num)
+        except ValueError:
+            continue
+        if val <= 0 or val > 1e9:
+            continue
+        before = t[max(0, m.start() - 48):m.start()]
+        ends = [max((x.end() for x in rx.finditer(before)), default=-1) for rx in (_L_NEG, _L_GRAND, _L_TOTAL)]
+        top = max(ends)
+        conf = 0 if top < 0 else -1 if ends[0] == top else 3 if ends[1] == top else 2
+        cand = (conf, val, CURS.get(cur, cur.upper()))
+        if best is None or cand[:2] > best[:2]:
+            best = cand
+    return (best[1], best[2], best[0]) if best else None
+
+
+def order_ref(subject, text):
+    for src in (fold(subject), fold((text or '')[:MAX_TEXT])):
+        for m in _REF.finditer(src):
+            ref = m.group(1).strip('-')
+            if len(ref) >= 4 and sum(ch.isdigit() for ch in ref) >= 3:
+                return ref.upper()
+    return ''
+
+
+def kind_of(subject):
+    s = fold(subject)
+    return 'ship' if _K_SHIP.search(s) else 'invoice' if _K_INV.search(s) else 'order' if _K_ORDER.search(s) else 'other'
 
 
 def vendor_of(addr):
@@ -87,7 +159,9 @@ def scan_message(con, mid):
         files = [r['filename'] for r in con.execute('SELECT filename FROM attachments WHERE message_id=? AND inline=0', (mid,))]
         pts = score(m['subject'], m['body_text'], files, m['from_addr'])
         if pts >= RELATED:
-            con.execute('INSERT INTO purchases(message_id,vendor,score) VALUES(?,?,?)', (mid, vendor, pts))
+            amt = money((m['subject'] or '') + '\n' + (m['body_text'] or ''))
+            con.execute('INSERT INTO purchases(message_id,vendor,score,ref,kind,amount,cur,ascore) VALUES(?,?,?,?,?,?,?,?)',
+                        (mid, vendor, pts, order_ref(m['subject'], m['body_text']), kind_of(m['subject']), amt[0] if amt else None, amt[1] if amt else '', amt[2] if amt else 0))
             found = int(pts >= EVIDENCE)
     con.execute('UPDATE messages SET shop_scan=1 WHERE id=?', (mid,))
     return found
@@ -98,8 +172,84 @@ VENDORS = ('SELECT vendor FROM purchases WHERE vendor NOT IN (SELECT vendor FROM
            f'HAVING COALESCE((SELECT a.purchased FROM shop_ai a WHERE a.vendor=purchases.vendor), MAX(score)>={EVIDENCE})')
 
 
+def build_orders(con, fetch=True):
+    """Alışveriş iletilerini tekil alışverişlere toplar ve TL karşılıklarını hesaplar. Türetilmiş veri: her çağrıda baştan kurulur.
+
+    Aynı firmada aynı sipariş numarası → aynı alışveriş. Numarasız ileti aynı yazışmadaki alışverişe, o da yoksa son üç haftadaki en yakın
+    alışverişe bağlanır (fatura, faturası olmayan bir siparişe). Hiçbirine uymayan kanıtlı ileti (ör. aylık fatura) kendi başına bir alışveriştir.
+    """
+    rows = con.execute(
+        'SELECT p.message_id id, p.vendor, p.score, p.ref, p.kind, p.amount, p.cur, p.ascore, m.date, m.subject, m.thread_id FROM purchases p '
+        f'JOIN messages m ON m.id=p.message_id WHERE m.deleted=0 AND p.vendor IN ({VENDORS}) ORDER BY p.vendor, m.date, m.id').fetchall()
+    orders, vendor, open_ = [], None, []
+    for r in rows:
+        if r['vendor'] != vendor:
+            vendor, open_ = r['vendor'], []
+        o = None
+        if r['ref']:
+            o = next((x for x in open_ if x['ref'] == r['ref']), None)
+        if o is None:
+            o = next((x for x in reversed(open_) if r['thread_id'] in x['threads'] and (not r['ref'] or not x['ref'])), None)
+        if o is None and not r['ref']:
+            near = [x for x in reversed(open_) if r['date'] - x['last'] <= WINDOW]
+            if r['kind'] == 'ship':
+                o = near[0] if near else None
+            elif r['kind'] == 'invoice':
+                o = next((x for x in near if 'invoice' not in x['kinds'] and x['kinds'] & {'order', 'ship'}), None)
+            elif r['score'] < EVIDENCE:
+                o = near[0] if near else None
+        if o is None:
+            if r['score'] < EVIDENCE and r['kind'] != 'ship' and not r['ref']:
+                continue                                           # tek başına bir alışverişi göstermeyen ilgili ileti
+            o = {'vendor': vendor, 'ref': r['ref'], 'msgs': [], 'kinds': set(), 'threads': set(), 'last': 0}
+            open_.append(o)
+            orders.append(o)
+        o['ref'] = o['ref'] or r['ref']
+        o['msgs'].append(r)
+        o['kinds'].add(r['kind'])
+        o['threads'].add(r['thread_id'])
+        o['last'] = max(o['last'], r['date'] or 0)
+    con.execute('DELETE FROM orders')
+    con.execute('UPDATE purchases SET order_id=NULL WHERE order_id IS NOT NULL')
+    state = {}
+    for o in orders:
+        first = o['msgs'][0]
+        lead = next((m for m in o['msgs'] if m['kind'] == 'order'), first)
+        priced = [m for m in o['msgs'] if m['amount'] is not None]
+        best = max(priced, key=lambda m: (m['ascore'], m['score'] >= EVIDENCE, -m['date'])) if priced else None
+        amount, cur, rate, rday, tl = (best['amount'], best['cur'], None, '', None) if best else (None, '', None, '', None)
+        if best and cur == 'TRY':
+            tl = amount
+        elif best:
+            got = fx.rate(con, first['date'], cur, state, fetch)
+            if got:
+                rate, rday = got
+                tl = round(amount * rate, 2)
+        con.execute('INSERT INTO orders(id,vendor,ref,title,date,last,n,kinds,amount,cur,rate,rate_day,tl) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    (first['id'], o['vendor'], o['ref'], (lead['subject'] or '').strip()[:200], first['date'], o['last'], len(o['msgs']),
+                     ','.join(k for k in ('order', 'ship', 'invoice') if k in o['kinds']), amount, cur, rate, rday, tl))
+        con.executemany('UPDATE purchases SET order_id=? WHERE message_id=?', [(first['id'], m['id']) for m in o['msgs']])
+    con.commit()
+    return len(orders)
+
+
+def stale(con):
+    """Alışverişler yeniden kurulmalı mı: bağlanmamış kanıtlı ileti var ya da bir alışverişin ilk iletisi silinmiş."""
+    return bool(con.execute(f'SELECT 1 FROM purchases p JOIN messages m ON m.id=p.message_id WHERE p.order_id IS NULL AND p.score>={EVIDENCE} AND m.deleted=0 '
+                            f'AND p.vendor IN ({VENDORS}) LIMIT 1').fetchone()
+                or con.execute('SELECT 1 FROM orders o LEFT JOIN messages m ON m.id=o.id WHERE m.id IS NULL OR m.deleted=1 LIMIT 1').fetchone())
+
+
+def orders(con, vendor=None):
+    """Tekil alışverişler, yeniden eskiye: [{'id', 'vendor', 'ref', 'title', 'date', 'n', 'unread', 'kinds', 'amount', 'cur', 'rate', 'rate_day', 'tl'}]"""
+    w, a = ('WHERE o.vendor=?', [vendor]) if vendor else ('', [])
+    return [dict(r) | {'kinds': [k for k in r['kinds'].split(',') if k]} for r in con.execute(
+        'SELECT o.*, (SELECT COUNT(*) FROM purchases p JOIN messages m ON m.id=p.message_id WHERE p.order_id=o.id AND m.deleted=0 AND m.seen=0) unread '
+        f'FROM orders o {w} ORDER BY o.date DESC, o.id DESC LIMIT 2000', a)]
+
+
 def vendors(con):
-    """Alışveriş yapılan firmalar: [{'vendor', 'name', 'count', 'unread', 'size', 'last', 'orders'}], son alışverişe göre."""
+    """Alışveriş yapılan firmalar: [{'vendor', 'name', 'count', 'unread', 'size', 'last', 'orders', 'total_tl', 'no_rate', 'no_amount'}], son alışverişe göre."""
     out = {}
     for r in con.execute(
             f'SELECT p.vendor, m.from_name, COUNT(*) n, SUM(m.seen=0) unread, SUM(m.size) size, MAX(m.date) last, SUM(p.score>={EVIDENCE}) orders '
@@ -113,7 +263,11 @@ def vendors(con):
         v['orders'] += r['orders'] or 0
         v['last'] = max(v['last'], r['last'] or 0)
     ai = {r['vendor']: r for r in con.execute('SELECT vendor, name, category FROM shop_ai WHERE purchased=1')}
+    sums = {r['vendor']: r for r in con.execute('SELECT vendor, COUNT(*) n, SUM(tl) tl, SUM(amount IS NOT NULL AND tl IS NULL) norate, SUM(amount IS NULL) noamount '
+                                                'FROM orders GROUP BY vendor')}
     for v in out.values():
+        t = sums.get(v['vendor'])
+        v.update(orders=t['n'] if t else 0, total_tl=round(t['tl'] or 0, 2) if t else 0, no_rate=(t['norate'] or 0) if t else 0, no_amount=(t['noamount'] or 0) if t else 0)
         a = ai.get(v['vendor'])
         v['name'] = (a['name'] if a and a['name'] else '') or v['name'] or v['vendor'].split('@')[-1].split('.')[0].capitalize()
         v['category'] = a['category'] if a else ''
@@ -233,6 +387,8 @@ def _run(user_id, job, reset, ai=False):
                 verify_with_ai(con, key, job)
             except aijson.AiError as e:
                 job['ai_error'] = str(e)
+        job['mode'] = 'orders'
+        build_orders(con)
         job['state'] = 'done'
     except Exception:
         log.exception('alışveriş taraması çöktü u%s', user_id)
