@@ -165,7 +165,7 @@ async function boot() {
   $('#btn-fresh').addEventListener('click', () => { setFresh(0); accountsCache = null; view?.refreshTree(true).catch(fail); });
   document.addEventListener('keydown', e => {                       // genel kısayollar (liste kısayolları mailpane.js içinde)
     if (!user || !keyFree(e)) return;
-    const act = { n: () => ctx.compose({}), '/': () => $('#searchbar').q.focus(), '?': shortcutsDialog }[e.key.length === 1 ? e.key.toLocaleLowerCase('en') : e.key];
+    const act = { n: () => ctx.compose({}), '/': () => $('#searchbar').q.focus(), '?': shortcutsDialog }[!e.key ? '' : e.key.length === 1 ? e.key.toLocaleLowerCase('en') : e.key];
     if (act) { e.preventDefault(); act(); }
   });
   $('#searchbar').addEventListener('submit', e => { e.preventDefault(); go('search', { q: e.target.q.value }); e.target.q.value = ''; });

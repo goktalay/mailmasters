@@ -10,7 +10,7 @@ os.environ.update(MM_DATA_DIR=_tmp, MM_DEV_LOGIN='1', MM_ALLOW_PRIVATE_HOSTS='1'
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import ai, config, db, fx, imapc, mailparse, preview, security, shopping, store, sync  # noqa: E402
+from app import ai, config, db, fx, imapc, mailparse, preview, security, shopping, store, sync, threads  # noqa: E402
 from app.main import app  # noqa: E402
 from tests import fakemail  # noqa: E402
 
@@ -53,6 +53,9 @@ class Units(unittest.TestCase):
         self.assertEqual(shopping.money('Total: €199.00 (shipping 10.00 EUR)'), (199.0, 'EUR', 2))
         self.assertEqual(shopping.money('Ödeme tutarı 45.50 GBP'), (45.5, 'GBP', 3))
         self.assertIsNone(shopping.money('Siparişiniz 3 gün içinde teslim edilir'))
+        self.assertEqual(shopping.money('Ürün\n\n      Toplam   \n\n\t\t   1.249,90\xa0TL'), (1249.9, 'TRY', 2))                   # tablo biçimli ileti
+        self.assertEqual(shopping.money('Genel Toplam: 3.480,00\nKDV: 580,00'), (3480.0, 'TRY', 1))                            # para birimi yazılmamış
+        self.assertEqual(shopping.money('x ' * 12000 + 'Order total: $59.99'), (59.99, 'USD', 3))                             # uzun iletinin sonundaki toplam
         self.assertEqual(shopping.order_ref('Siparişiniz alındı', 'Sipariş No: 48213377'), '48213377')
         self.assertEqual(shopping.order_ref('Your order NA-20418 has shipped', ''), 'NA-20418')
         self.assertEqual(shopping.order_ref('Siparişiniz hazırlanıyor', 'siparişiniz yarın teslim edilecek'), '')
@@ -750,6 +753,19 @@ class Flow(unittest.TestCase):
         other = self.c.get('/api/attachments', params={'q': 'proje.zip'}).json()['files'][0]['id']
         self.assertEqual(self.c.get(f'/api/attachments/{other}/page').status_code, 415)
 
+    def test_08l_html_only_order(self):
+        """Düz metin kısmı boş / anlamsız olan mağaza iletisi: sipariş ve tutar HTML kısmından okunur."""
+        html = ('<html><body><table><tr><td>Sipariş No</td><td>MG-880123</td></tr><tr><td>Ürün</td><td>Kahve makinesi</td></tr>'
+                '<tr><td>Ara toplam</td><td>4.100,00 TL</td></tr><tr><td><b>Genel Toplam</b></td><td><b>4.350,00&nbsp;TL</b></td></tr></table></body></html>')
+        self.world.boxes['INBOX'].add(fakemail.make('Mutfak Gereçleri <no-reply@mutfakgerecleri.com.tr>', 'demo@ornek.test', 'Siparişiniz alındı',
+                                                    'Bu iletiyi görüntüleyemiyorsanız tarayıcıda açın.', html, time.time(), msgid='<html-order-1@mutfak.test>'))
+        self.resync()
+        wait(lambda: self.c.get('/api/shopping').json()['job']['state'] != 'running')
+        self.c.post('/api/shopping/scan', headers=H, json={})
+        self.assertTrue(wait(lambda: self.c.get('/api/shopping/orders', params={'vendor': 'mutfakgerecleri.com.tr'}).json()['orders']))
+        o = self.c.get('/api/shopping/orders', params={'vendor': 'mutfakgerecleri.com.tr'}).json()['orders'][0]
+        self.assertEqual((o['ref'], o['amount'], o['cur'], o['tl']), ('MG-880123', 4350.0, 'TRY', 4350.0))
+
     def test_08k_orders(self):
         """Sipariş + kargo + fatura tek alışveriştir; yabancı para o günkü kurla TL'ye çevrilir, tatilde son bültenin kuru kullanılır."""
         import datetime
@@ -877,6 +893,11 @@ class Flow(unittest.TestCase):
         fakemail.seed_threads(self.world)
         self.resync()
         flat = self.c.get('/api/messages', params={'limit': 200}).json()
+        first = self.c.get('/api/messages', params={'limit': 200, 'threads': 1}).json()                         # eski iletiler arka planda bağlanır; liste beklemez
+        self.assertEqual(first['total'], flat['total'])
+        con = db.user_db(1)
+        self.assertTrue(wait(lambda: threads.ready(con)))
+        con.close()
         g = self.c.get('/api/messages', params={'limit': 200, 'threads': 1}).json()
         self.assertEqual(sum(len(m.get('thread_ids', [m['id']])) for m in g['messages']), flat['total'])       # her ileti tam bir satırda
         self.assertLess(g['total'], flat['total'])

@@ -530,7 +530,9 @@ def messages(request: Request, c: Ctx = Depends(ctx)):
     limit = max(1, min(_int(p.get('limit'), 50), 200))
     offset = max(0, _int(p.get('offset'), 0))
     if p.get('threads') == '1' and not p.get('q'):
-        return _thread_list(c, p, where, args, limit, offset)
+        if threads.ready(c.con):
+            return _thread_list(c, p, where, args, limit, offset)
+        threads.start(c.uid)                              # eski iletiler arka planda bağlanıyor: o bitene kadar liste gruplanmadan gösterilir
     total = c.con.execute(f'SELECT COUNT(*), SUM(m.seen=0), SUM(m.size) FROM messages m WHERE {where}', args).fetchone()
     rows = c.con.execute(f'SELECT {LIST_COLS} FROM messages m WHERE {where} ORDER BY {_order(p, MSG_SORT, "date")}, m.id DESC LIMIT ? OFFSET ?',
                          args + [limit, offset]).fetchall()
@@ -545,7 +547,6 @@ def _thread_list(c, p, where, args, limit, offset):
     """Yazışmalara göre gruplu liste: her yazışma, süzgece uyan en yeni iletisiyle tek satırdır.
 
     thread_ids: yazışmanın bu listede görünen iletileri (toplu işlemler bunlara uygulanır); thread_n: yazışmadaki toplam ileti."""
-    threads.ensure(c.con)
     total = c.con.execute(f'SELECT COUNT(DISTINCT {_TKEY}), SUM(m.seen=0), SUM(m.size) FROM messages m WHERE {where}', args).fetchone()
     # Tek MAX(): SQLite gruplanmamış sütunları en yeni iletinin satırından alır.
     rows = c.con.execute(
@@ -1080,7 +1081,7 @@ def project_candidate_dismiss(candidate_id: int, c: Ctx = Depends(ctx)):
 @router.get('/shopping')
 def shopping_list(c: Ctx = Depends(ctx)):
     """Bir şey satın alınan firmalar (reklam gönderenler değil) ve tarama durumu."""
-    if shopping.job_state(c.uid)['state'] not in ('running', 'error') and shopping.stale(c.con):          # yeni gelen / silinen iletiler: alışverişler arka planda yeniden kurulur
+    if shopping.job_state(c.uid)['state'] not in ('running', 'error') and shopping.may_auto(c.uid) and shopping.stale(c.con):          # yeni gelen / silinen iletiler: alışverişler arka planda yeniden kurulur
         shopping.start(c.uid)
     return {'vendors': shopping.vendors(c.con), 'pending': shopping.pending(c.con), 'job': shopping.job_state(c.uid), 'ai': bool(aijson.key_if_enabled(c.con)),
             'ai_checked': c.con.execute('SELECT COUNT(*) FROM shop_ai').fetchone()[0],

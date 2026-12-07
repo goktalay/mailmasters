@@ -4,8 +4,14 @@ Bağ önce başlıklardan kurulur (References / In-Reply-To ↔ Message-ID; ilet
 ihtiyatlı bir yedek kullanılır: aynı hesapta, 90 gün içinde, "Re:/Ynt:" ön eki dışında aynı konu ve en az bir ortak muhatap.
 Taslaklar gruplanmaz. Her şey sunucuda, kullanıcının kendi veritabanında yapılır.
 """
+import logging
 import re
+import threading
+import time
 
+from . import db as dbm
+
+log = logging.getLogger('mailmasters.threads')
 _ID = re.compile(r'<[^<>\s]+>')
 _PREFIX = re.compile(r'^\s*(?:(?:re|ynt|yan[ıi]t|cvp|fw|fwd|ilt|i̇lt|aw|wg|sv|tr|rv|res)\s*(?:\[\d+\])?\s*[:：]\s*)+', re.I)
 WINDOW = 90 * 86400
@@ -71,11 +77,48 @@ def assign(con, mid):
     return tid
 
 
-def ensure(con):
-    """Gruplama eklenmeden önce indirilmiş iletileri bir kez yazışmalara bağlar (eskiden yeniye)."""
-    if con.execute("SELECT 1 FROM settings WHERE key='threads_built'").fetchone():
-        return
-    for r in con.execute('SELECT id FROM messages ORDER BY date, id').fetchall():
-        assign(con, r['id'])
-    con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('threads_built','1')")
-    con.commit()
+# ---- eski iletilerin geriye dönük bağlanması: arka planda, küçük adımlarla ------------------------------------------------------------
+# Liste istekleri bunu beklemez: kurulum bitene kadar ileti listesi gruplanmadan gösterilir. Her adım ayrı kaydedilir ve kaldığı yer saklanır;
+# yeniden başlatmada baştan başlamaz, veritabanı uzun süre kilitli kalmaz.
+
+BATCH = 200
+_jobs = {}
+_guard = threading.Lock()
+
+
+def ready(con):
+    return bool(con.execute("SELECT 1 FROM settings WHERE key='threads_built'").fetchone())
+
+
+def start(user_id):
+    with _guard:
+        if _jobs.get(user_id):
+            return False
+        _jobs[user_id] = True
+    threading.Thread(target=_run, args=(user_id,), name=f'mm-threads-{user_id}', daemon=True).start()
+    return True
+
+
+def _run(user_id):
+    con = dbm.user_db(user_id)
+    try:
+        while not ready(con):
+            row = con.execute("SELECT value FROM settings WHERE key='threads_pos'").fetchone()
+            pos = int(row[0]) if row and str(row[0]).isdigit() else 0
+            ids = [r['id'] for r in con.execute('SELECT id FROM messages WHERE id>? ORDER BY id LIMIT ?', (pos, BATCH))]
+            if not ids:
+                con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('threads_built','1')")
+                con.commit()
+                break
+            for mid in ids:
+                assign(con, mid)
+            con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('threads_pos',?)", (str(ids[-1]),))
+            con.commit()
+            time.sleep(0.05)                              # eşitleme ve kullanıcı işlemleri araya girebilsin
+    except Exception:
+        log.exception('yazışmalar kurulamadı u%s', user_id)
+        time.sleep(30)                                    # hata sürekliyse sıkı döngüye girmesin; sonraki liste isteği yeniden başlatır
+    finally:
+        con.close()
+        with _guard:
+            _jobs.pop(user_id, None)

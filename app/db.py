@@ -138,8 +138,15 @@ CREATE INDEX orders_vendor ON orders(vendor);
 CREATE TABLE fx(day TEXT NOT NULL, cur TEXT NOT NULL, rate REAL NOT NULL, src TEXT NOT NULL, PRIMARY KEY(day, cur));   -- TCMB kuru; src: bültenin günü
 UPDATE messages SET shop_scan=0 WHERE id IN (SELECT message_id FROM purchases);    -- sipariş numarası ve tutar için yeniden taranır
 """,
+    11: """
+UPDATE messages SET shop_scan=0;      -- alışveriş taraması artık iletinin HTML kısmına da bakıyor: bütün iletiler bir kez yeniden taranır
+""",
+    12: """
+CREATE INDEX IF NOT EXISTS messages_msgid ON messages(message_id);     -- yazışma bağı her iletide Message-ID arar; dizinsiz bütün tablo taranıyordu
+DELETE FROM settings WHERE key='threads_built';                        -- yarım kalmış olabilecek kurulum arka planda, adım adım tamamlanır
+""",
 }
-USER_VERSION = 10
+USER_VERSION = 12
 
 _init_lock = threading.Lock()
 _ready = set()

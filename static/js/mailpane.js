@@ -387,6 +387,7 @@ export function mailPane(ctx) {
   function onKey(e) {
     if (!el.isConnected) { if (live) document.removeEventListener('keydown', onKey); return; }
     live = true;
+    if (!e.key) return;                                               // otomatik doldurma tuşsuz keydown gönderir
     const k = e.key.length === 1 ? e.key.toLocaleLowerCase('en') : e.key;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && k === 'a' && keyFree(e, true) && st.items.length) {
       e.preventDefault(); st.sel = new Set(st.items.map(m => m.id)); selectAll.checked = true; drawRows(); drawBulk(); return;

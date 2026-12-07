@@ -11,6 +11,7 @@ Tutar iletiden okunur; TL dışındaki tutarlar alışveriş günündeki TCMB ku
 import logging
 import re
 import threading
+import time
 
 from . import db as dbm
 from . import fx
@@ -79,9 +80,22 @@ def number(s):
     return float(s)
 
 
+_WS = re.compile(r"[ \t\xa0\u200b\u200c\u00ad]+")
+_NL = re.compile(r" ?\n[ \n]*")
+_BARE = re.compile(r"(genel toplam|grand total|order total|toplam tutar|odenen tutar|odenecek tutar|odeme tutari|siparis tutari|fatura tutari|amount paid|total paid|"
+                   r"(?<![a-z])toplam|(?<![a-z])total)[\s:=]{0,6}(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})(?![\d.,%])")
+_CELL = re.compile(r"(?i)</(td|th|div|p|li|tr|span|b|strong)>")
+HTML_MAX = 30000
+
+
+def tidy(text, limit=MAX_TEXT):
+    """Boşluk dizilerini teke indirir: tablo biçimli iletilerde etiket ile tutar yan yana gelir, kalıplar uzun boşluklarda oyalanmaz."""
+    return _NL.sub('\n', _WS.sub(' ', (text or '')[:limit * 4]))[:limit]
+
+
 def money(text):
     """Metindeki en güvenilir tutar: (tutar, para birimi, güven) ya da None. Güven: 3 genel toplam, 2 toplam, 0 etiketsiz, -1 ara toplam / vergi / kargo."""
-    t = fold((text or '')[:MAX_TEXT])
+    t = fold(tidy(text, HTML_MAX))
     best = None
     for m in _MONEY.finditer(t):
         num, cur = (m[1], m[2]) if m[1] else (m[4], m[3])
@@ -98,11 +112,19 @@ def money(text):
         cand = (conf, val, CURS.get(cur, cur.upper()))
         if best is None or cand[:2] > best[:2]:
             best = cand
+    if best is None or best[0] < 2:                    # para birimi yazılmamış ama toplam etiketli tutar ("Toplam: 1.249,90"): TL sayılır, düşük güvenle
+        for m in _BARE.finditer(t):
+            try:
+                val = number(m[2])
+            except ValueError:
+                continue
+            if 0 < val < 1e9 and (best is None or (1, val) > best[:2]):
+                best = (1, val, 'TRY')
     return (best[1], best[2], best[0]) if best else None
 
 
 def order_ref(subject, text):
-    for src in (fold(subject), fold((text or '')[:MAX_TEXT])):
+    for src in (fold(subject), fold(tidy(text, HTML_MAX))):
         for m in _REF.finditer(src):
             ref = m.group(1).strip('-')
             if len(ref) >= 4 and sum(ch.isdigit() for ch in ref) >= 3:
@@ -130,7 +152,7 @@ def vendor_of(addr):
 
 def score(subject, text, files=(), from_addr=''):
     """İletinin satın alma puanı: >= EVIDENCE kanıt, >= RELATED alışverişle ilgili, < 0 reklam."""
-    s, t = fold(subject), fold((text or '')[:MAX_TEXT])
+    s, t = fold(subject), fold(tidy(text, HTML_MAX))
     points = 0
     if _SUBJECT.search(s):
         points += 3
@@ -150,7 +172,7 @@ def score(subject, text, files=(), from_addr=''):
 
 
 def scan_message(con, mid):
-    m = con.execute('SELECT subject, body_text, from_addr, outgoing, draft FROM messages WHERE id=?', (mid,)).fetchone()
+    m = con.execute('SELECT subject, body_text, body_html, from_addr, outgoing, draft FROM messages WHERE id=?', (mid,)).fetchone()
     if not m:
         return 0
     con.execute('DELETE FROM purchases WHERE message_id=?', (mid,))
@@ -158,11 +180,20 @@ def scan_message(con, mid):
     vendor = vendor_of(m['from_addr'])
     if vendor and not m['outgoing'] and not m['draft']:
         files = [r['filename'] for r in con.execute('SELECT filename FROM attachments WHERE message_id=? AND inline=0', (mid,))]
-        pts = score(m['subject'], m['body_text'], files, m['from_addr'])
+        text = m['body_text'] or ''
+        pts = score(m['subject'], text, files, m['from_addr'])
+        # Mağaza iletilerinin düz metin kısmı çoğu kez boş ya da "tarayıcıda görüntüleyin"dir; sipariş ve tutar HTML kısmındadır.
+        if m['body_html'] and pts > -3 and (pts >= 1 or len(text) < 600):
+            from .mailparse import html_to_text
+            rich = html_to_text(_CELL.sub(r' </\1>', m['body_html'][:400_000]))        # hücreler bitişmesin: "Sipariş No" + "MG-1"
+            if len(rich) > len(text) // 2:
+                both = text + '\n' + rich if rich.strip() != text.strip() else text
+                pts = max(pts, score(m['subject'], rich, files, m['from_addr']))
+                text = both
         if pts >= RELATED:
-            amt = money((m['subject'] or '') + '\n' + (m['body_text'] or ''))
+            amt = money((m['subject'] or '') + '\n' + text)
             con.execute('INSERT INTO purchases(message_id,vendor,score,ref,kind,amount,cur,ascore) VALUES(?,?,?,?,?,?,?,?)',
-                        (mid, vendor, pts, order_ref(m['subject'], m['body_text']), kind_of(m['subject']), amt[0] if amt else None, amt[1] if amt else '', amt[2] if amt else 0))
+                        (mid, vendor, pts, order_ref(m['subject'], text), kind_of(m['subject']), amt[0] if amt else None, amt[1] if amt else '', amt[2] if amt else 0))
             found = int(pts >= EVIDENCE)
     con.execute('UPDATE messages SET shop_scan=1 WHERE id=?', (mid,))
     return found
@@ -182,17 +213,17 @@ def build_orders(con, fetch=True):
     rows = con.execute(
         'SELECT p.message_id id, p.vendor, p.score, p.ref, p.kind, p.amount, p.cur, p.ascore, COALESCE(m.date, 0) date, m.subject, COALESCE(m.thread_id, m.id) thread_id FROM purchases p '
         f'JOIN messages m ON m.id=p.message_id WHERE m.deleted=0 AND p.vendor IN ({VENDORS}) ORDER BY p.vendor, COALESCE(m.date, 0), m.id').fetchall()
-    orders, vendor, open_ = [], None, []
+    orders, vendor, open_, by_ref, by_thread = [], None, [], {}, {}
     for r in rows:
         if r['vendor'] != vendor:
-            vendor, open_ = r['vendor'], []
-        o = None
-        if r['ref']:
-            o = next((x for x in open_ if x['ref'] == r['ref']), None)
+            vendor, open_, by_ref, by_thread = r['vendor'], [], {}, {}
+        o = by_ref.get(r['ref']) if r['ref'] else None
         if o is None:
-            o = next((x for x in reversed(open_) if r['thread_id'] in x['threads'] and (not r['ref'] or not x['ref'])), None)
+            t = by_thread.get(r['thread_id'])
+            if t is not None and (not r['ref'] or not t['ref']):
+                o = t
         if o is None and not r['ref']:
-            near = [x for x in reversed(open_) if r['date'] - x['last'] <= WINDOW]
+            near = [x for x in reversed(open_[-40:]) if r['date'] - x['last'] <= WINDOW]        # yalnız son alışverişlere bakılır (çok iletili firmalarda da hızlı)
             if r['kind'] == 'ship':
                 o = near[0] if near else None
             elif r['kind'] == 'invoice':
@@ -205,6 +236,11 @@ def build_orders(con, fetch=True):
             o = {'vendor': vendor, 'ref': r['ref'], 'msgs': [], 'kinds': set(), 'threads': set(), 'last': 0}
             open_.append(o)
             orders.append(o)
+        if r['ref'] and not o['ref']:
+            by_ref.setdefault(r['ref'], o)
+        elif r['ref']:
+            by_ref.setdefault(r['ref'], o)
+        by_thread.setdefault(r['thread_id'], o)
         o['ref'] = o['ref'] or r['ref']
         o['msgs'].append(r)
         o['kinds'].add(r['kind'])
@@ -356,6 +392,18 @@ JOBS = {}
 _guard = threading.Lock()
 
 
+_auto = {}
+
+
+def may_auto(user_id, every=120):
+    """Kendiliğinden yeniden kurma en çok iki dakikada bir denenir (sürekli yeniden başlayan iş olmasın)."""
+    now = time.time()
+    if now - _auto.get(user_id, 0) < every:
+        return False
+    _auto[user_id] = now
+    return True
+
+
 def job_state(user_id):
     return dict(JOBS.get(user_id) or {'state': 'idle'})
 
@@ -382,7 +430,7 @@ def _run(user_id, job, reset, ai=False):
             con.commit()
         job['total'] = pending(con)
         while True:
-            rows = con.execute('SELECT id FROM messages WHERE shop_scan=0 LIMIT 300').fetchall()
+            rows = con.execute('SELECT id FROM messages WHERE shop_scan=0 LIMIT 100').fetchall()
             if not rows:
                 break
             for r in rows:
@@ -393,6 +441,7 @@ def _run(user_id, job, reset, ai=False):
                     con.execute('UPDATE messages SET shop_scan=1 WHERE id=?', (r['id'],))
                 job['done'] += 1
             con.commit()
+            time.sleep(0.02)                                       # küçük adımlar: eşitleme ve kullanıcı işlemleri araya girebilsin
         if ai:
             from . import aijson
             key = aijson.key_if_enabled(con)
