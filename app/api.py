@@ -1080,7 +1080,7 @@ def project_candidate_dismiss(candidate_id: int, c: Ctx = Depends(ctx)):
 @router.get('/shopping')
 def shopping_list(c: Ctx = Depends(ctx)):
     """Bir şey satın alınan firmalar (reklam gönderenler değil) ve tarama durumu."""
-    if shopping.job_state(c.uid)['state'] != 'running' and shopping.stale(c.con):          # yeni gelen / silinen iletiler: alışverişler arka planda yeniden kurulur
+    if shopping.job_state(c.uid)['state'] not in ('running', 'error') and shopping.stale(c.con):          # yeni gelen / silinen iletiler: alışverişler arka planda yeniden kurulur
         shopping.start(c.uid)
     return {'vendors': shopping.vendors(c.con), 'pending': shopping.pending(c.con), 'job': shopping.job_state(c.uid), 'ai': bool(aijson.key_if_enabled(c.con)),
             'ai_checked': c.con.execute('SELECT COUNT(*) FROM shop_ai').fetchone()[0],

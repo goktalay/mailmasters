@@ -35,8 +35,8 @@ _SUBJECT = re.compile(
     r"kargoya verildi|kargonuz|has shipped|(?<![a-z])shipped(?![a-z])|teslim edildi|(?<![a-z])delivered(?![a-z])|"
     r"rezervasyon(unuz)? .{0,20}onay|booking confirm|e-?bilet|e-?ticket")
 _SUBJECT_WEAK = re.compile(r"(?<![a-z])(fatura|siparis|order|odeme|payment|kargo|teslimat|abonelik|subscription|lisans|license|rezervasyon|booking)")
-_NUMBER = re.compile(r"(siparis|order|fatura|invoice|islem|rezervasyon|booking|referans|reference|receipt|makbuz|transaction)\s*"
-                     r"(no|numarasi|numaraniz|number|id|kodu|kod|#)\s*[.:#]?\s*#?\s*[a-z0-9][a-z0-9-]{3,}")
+_NUMBER = re.compile(r"(siparis|order|fatura|invoice|islem|rezervasyon|booking|referans|reference|receipt|makbuz|transaction)\s{0,4}"
+                     r"(no|numarasi|numaraniz|number|id|kodu|kod|#)[\s.:#]{0,6}[a-z0-9][a-z0-9-]{3,}")
 _TOTAL = re.compile(r"(?<![a-z])(toplam|genel toplam|tutar|odenen|odeme tutari|total|amount|paid|subtotal|ara toplam|kdv|vat|tax)(?![a-z])")
 _FILE = re.compile(r"fatura|invoice|receipt|makbuz|e-?arsiv|dekont|siparis|order")
 _AD_SUBJECT = re.compile(
@@ -46,8 +46,9 @@ _AD_SUBJECT = re.compile(
 _AD_FROM = re.compile(r"kampanya|newsletter|bulten|marketing|promo|firsat|(?<![a-z])news(?![a-z])|deals|offers|pazarlama|duyuru")
 
 
-_REF = re.compile(r"(?<![a-z])(?:siparis|order|rezervasyon|booking)(?:iniz|inizin|in|unuz|unuzun)?\s*(?:no|numarasi|numaraniz|numarali|number|id|kodu|kod|referans)?"
-                  r"\s*[.:#]?\s*#?\s*([a-z0-9][a-z0-9-]{3,29})")
+# Sayaçlar sınırlıdır: uzun boşluk dizileri içeren iletilerde kalıp kilitlenmesin.
+_REF = re.compile(r"(?<![a-z])(?:siparis|order|rezervasyon|booking)(?:iniz|inizin|in|unuz|unuzun)?[\s.:#]{0,6}"
+                  r"(?:(?:no|numarasi|numaraniz|numarali|number|id|kodu|kod|referans)(?![a-z])[\s.:#]{0,6})?([a-z0-9][a-z0-9-]{3,29})")
 _K_SHIP = re.compile(r"kargo|shipped|shipment|teslim|delivered|delivery|yola cik|dagitim|gonderildi|tracking|takip no")
 _K_INV = re.compile(r"fatura|invoice|receipt|makbuz|dekont|e-?arsiv")
 _K_ORDER = re.compile(r"siparis|order|odeme|payment|satin al|purchase|rezervasyon|booking|abonelik|subscription|lisans|license|bilet|ticket")
@@ -179,8 +180,8 @@ def build_orders(con, fetch=True):
     alışverişe bağlanır (fatura, faturası olmayan bir siparişe). Hiçbirine uymayan kanıtlı ileti (ör. aylık fatura) kendi başına bir alışveriştir.
     """
     rows = con.execute(
-        'SELECT p.message_id id, p.vendor, p.score, p.ref, p.kind, p.amount, p.cur, p.ascore, m.date, m.subject, m.thread_id FROM purchases p '
-        f'JOIN messages m ON m.id=p.message_id WHERE m.deleted=0 AND p.vendor IN ({VENDORS}) ORDER BY p.vendor, m.date, m.id').fetchall()
+        'SELECT p.message_id id, p.vendor, p.score, p.ref, p.kind, p.amount, p.cur, p.ascore, COALESCE(m.date, 0) date, m.subject, COALESCE(m.thread_id, m.id) thread_id FROM purchases p '
+        f'JOIN messages m ON m.id=p.message_id WHERE m.deleted=0 AND p.vendor IN ({VENDORS}) ORDER BY p.vendor, COALESCE(m.date, 0), m.id').fetchall()
     orders, vendor, open_ = [], None, []
     for r in rows:
         if r['vendor'] != vendor:
@@ -374,7 +375,11 @@ def _run(user_id, job, reset, ai=False):
             if not rows:
                 break
             for r in rows:
-                job['found'] += scan_message(con, r['id'])
+                try:
+                    job['found'] += scan_message(con, r['id'])
+                except Exception:                                  # tek ileti taramayı durdurmasın
+                    log.exception('alışveriş: ileti %s taranamadı', r['id'])
+                    con.execute('UPDATE messages SET shop_scan=1 WHERE id=?', (r['id'],))
                 job['done'] += 1
             con.commit()
         if ai:

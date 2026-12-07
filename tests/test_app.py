@@ -56,6 +56,10 @@ class Units(unittest.TestCase):
         self.assertEqual(shopping.order_ref('Siparişiniz alındı', 'Sipariş No: 48213377'), '48213377')
         self.assertEqual(shopping.order_ref('Your order NA-20418 has shipped', ''), 'NA-20418')
         self.assertEqual(shopping.order_ref('Siparişiniz hazırlanıyor', 'siparişiniz yarın teslim edilecek'), '')
+        t = time.time()                                                     # uzun boşluk dizileri kalıpları kilitlemez
+        for hard in ('siparis' + ' \n' * 4000 + 'x', 'order number' + ' ' * 7000 + '#', 'siparis no: \t\n' * 500, '1.' * 3900 + ' tl'):
+            shopping.order_ref(hard[:200], hard), shopping.money(hard), shopping.score(hard[:300], hard)
+        self.assertLess(time.time() - t, 2)
         self.assertEqual(fx.parse('<Tarih_Date><Currency Kod="USD" CurrencyCode="USD"><Unit>1</Unit><ForexBuying>42.1</ForexBuying><ForexSelling>42.2</ForexSelling></Currency>'
                                   '<Currency Kod="JPY"><Unit>100</Unit><ForexSelling>28.5</ForexSelling></Currency><Currency Kod="XDR"><Unit>1</Unit><ForexSelling></ForexSelling></Currency></Tarih_Date>'),
                          {'USD': 42.2, 'JPY': 0.285})
