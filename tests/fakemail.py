@@ -407,6 +407,53 @@ def seed_shopping(world):
         inbox.add(make(frm, world.user, subj, text, None, now - 9000 - n * 600, atts, msgid=f'<seed-shop-{n}@ornek.test>'), flags=['\\Seen'], date=now - 9000 - n * 600)
 
 
+def serve_links(port=0):
+    """Bağlantı ön izlemesi denemeleri için küçük bir site: PDF (indirme başlığıyla), yönlendirme, Türkçe kodlamalı sayfa, hata."""
+    import http.server
+    import threading
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            path = self.path.split('?')[0]
+            if path == '/git':
+                self.send_response(302); self.send_header('Location', '/indir.php?no=118'); self.end_headers()
+                return
+            if path == '/dongu':
+                self.send_response(302); self.send_header('Location', '/dongu'); self.end_headers()
+                return
+            if path == '/indir.php':
+                body, head = b'%PDF-1.4 baglantidaki fatura', [('Content-Type', 'application/octet-stream'), ('Content-Disposition', 'attachment; filename="fatura-118.pdf"')]
+            elif path == '/sayfa':
+                page = '<html><head><meta charset="iso-8859-9"><title>Sipariş</title><script>alert(1)</script></head><body><h1>Sipariş özeti: ğüşiöç</h1><img src="/logo.png"></body></html>'
+                body, head = page.encode('iso-8859-9'), [('Content-Type', 'text/html')]
+            elif path == '/logo.png':
+                body, head = PNG, [('Content-Type', 'image/png')]
+            else:
+                self.send_response(404); self.end_headers()
+                return
+            self.send_response(200)
+            for k, v in head:
+                self.send_header(k, v)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', port), Site)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv.server_address[1], srv.shutdown
+
+
+def seed_links(world, port):
+    site = f'http://127.0.0.1:{port}'
+    world.boxes['INBOX'].add(make('Bulut Muhasebe <fatura@bulutmuhasebe.test>', world.user, 'E-faturanız hazır', f'Faturanız: {site}/git',
+                                  f'<p>Merhaba,</p><p>Aralık ayı faturanız hazır. <a href="{site}/git">Faturayı görüntüle</a></p>'
+                                  f'<p>Sipariş özeti için <a href="{site}/sayfa">tıklayın</a>. Sorularınız için <a href="mailto:destek@bulutmuhasebe.test">destek@bulutmuhasebe.test</a></p>',
+                                  time.time() + 5, msgid='<link-1@bulutmuhasebe.test>'), date=time.time() + 5)
+
+
 if __name__ == '__main__':
     import os
     import sys
@@ -417,6 +464,7 @@ if __name__ == '__main__':
     seed_shopping(w)
     seed_archives(w)
     seed_threads(w)
+    seed_links(w, serve_links(1180)[0])
     if len(sys.argv) > 1:                                   # python -m tests.fakemail <klasör>: klasördeki dosyalar ek olarak gelir (ön izleme denemesi)
         files = [(n, 'application/octet-stream', open(os.path.join(sys.argv[1], n), 'rb').read()) for n in sorted(os.listdir(sys.argv[1]))]
         w.boxes['INBOX'].add(make('Zeynep Kaya <zeynep@ajans.test>', w.user, 'Örnek dosyalar', 'Dosyalar ekte.', None, time.time(), files,

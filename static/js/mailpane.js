@@ -1,7 +1,7 @@
 // İleti listesi + okuyucu. Hesap, klasör, kişi ve arama görünümleri aynı bileşeni farklı süzgeçlerle kullanır.
 import { get, patch, post } from './api.js';
 import { pickFolder } from './tree.js';
-import { openPreview } from './preview.js';
+import { openLink, openPreview } from './preview.js';
 import { showTranslation } from './translate.js';
 import { btn, confirmBox, ctxMenu, drag, fail, fmtCount, fmtDate, fmtFull, fmtSize, h, icon, iconBtn, menu, keyFree, modal, person, sortBtn, splitter, store, toast } from './ui.js';
 
@@ -50,6 +50,29 @@ function pickProject() {
   });
 }
 
+// İleti çerçevesi bağlantı tıklamasını ve birkaç kısayolu bildirir (çerçevedeki tek betik bizimkidir; iletinin betikleri çalışmaz).
+// Her çerçevenin kendi gizli imi vardır: im tutmayan ya da başka pencereden gelen bildirim yok sayılır.
+const frames = new Map();           // im → {frame, ctx}
+function frameToken(frame, ctx) {
+  if (frames.size > 40) for (const [k, v] of frames) if (!v.frame.isConnected) frames.delete(k);
+  const t = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+  frames.set(t, { frame, ctx });
+  return t;
+}
+window.addEventListener('message', e => {
+  const d = e.data, f = d && typeof d.mm === 'string' ? frames.get(d.mm) : null;
+  if (!f || !f.frame.isConnected || e.source !== f.frame.contentWindow) return;
+  if (typeof d.link === 'string') {
+    if (/^mailto:/i.test(d.link)) {
+      let to = '';
+      try { to = decodeURIComponent(d.link.slice(7).split('?')[0]); } catch { /* bozuk adres */ }
+      if (to) f.ctx.compose({ to });
+    } else if (/^https?:\/\//i.test(d.link) && !d.link.startsWith(location.origin + '/')) openLink(d.link);
+  } else if (typeof d.key === 'string' && d.key.length < 12) {
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: d.key, bubbles: true, cancelable: true }));
+  }
+});
+
 /** Tek iletiyi verilen kutuya çizer. hooks: {onChange(msg), onGone(id), onBack()} */
 export async function renderReader(box, id, ctx, hooks = {}) {
   box.replaceChildren(h('div', { class: 'empty' }, h('span', { class: 'spin' })));
@@ -58,10 +81,14 @@ export async function renderReader(box, id, ctx, hooks = {}) {
   if (!m.seen) {
     patch('/messages', { ids: [id], seen: true }).then(() => { m.seen = 1; hooks.onChange?.(m); ctx.changed(); }).catch(() => {});
   }
-  const frame = h('iframe', { sandbox: 'allow-popups allow-popups-to-escape-sandbox', referrerPolicy: 'no-referrer', title: 'İleti içeriği', src: `/api/messages/${id}/body` + (store.get('img.block', false) ? '' : '?images=1') });
+  // Bağlantılar uygulama içinde açılacaksa çerçeveye kendi betiğimiz eklenir (allow-scripts yalnız o zaman verilir).
+  const inApp = store.get('link.inapp', true);
+  const frame = h('iframe', { sandbox: 'allow-popups allow-popups-to-escape-sandbox' + (inApp ? ' allow-scripts' : ''), referrerPolicy: 'no-referrer', title: 'İleti içeriği' });
+  const bodyUrl = images => `/api/messages/${id}/body?images=${images ? 1 : 0}` + (inApp ? '&t=' + frameToken(frame, ctx) : '');
+  frame.src = bodyUrl(!store.get('img.block', false));
   // Uzak görseller varsayılan olarak gösterilir; kullanıcı menüsünden engellenebilir.
   const banner = m.remote_images && store.get('img.block', false) ? h('div', { class: 'banner' }, 'Uzak görseller engellendi (kullanıcı menüsünden açabilirsiniz).',
-    btn('Görselleri göster', e => { frame.src = `/api/messages/${id}/body?images=1`; e.currentTarget.parentElement.remove(); }, 'small')) : null;
+    btn('Görselleri göster', e => { frame.src = bodyUrl(true); e.currentTarget.parentElement.remove(); }, 'small')) : null;
 
   // Çeviri iletinin yerinde gösterilir; "Özgün" ileti çerçevesini geri getirir.
   const trHost = h('div', { class: 'tr-host', hidden: true });

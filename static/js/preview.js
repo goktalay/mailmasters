@@ -1,8 +1,8 @@
 // Ek ön izlemesi: görsel, PDF, ses, video ve metin dosyaları pencere içinde açılır; diğer türler için indirme önerilir.
 // HTML / SVG gibi dosyalar yalnız kaynak metni olarak gösterilir, asla çalıştırılmaz.
-import { get } from './api.js';
+import { get, post } from './api.js';
 import { showTranslation } from './translate.js';
-import { btn, fmtSize, h, icon, iconBtn, modal, store } from './ui.js';
+import { btn, fmtSize, h, icon, iconBtn, modal, store, toast } from './ui.js';
 
 const EXT = {
   png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image', bmp: 'image', ico: 'image', avif: 'image', pdf: 'pdf',
@@ -139,7 +139,7 @@ export async function renderPreview(stage, f) {
       const page = () => put(h('iframe', { sandbox: 'allow-popups allow-popups-to-escape-sandbox', referrerPolicy: 'no-referrer', title: f.filename || 'HTML sayfası',
         src: '/api' + base + '/page' + (store.get('img.block', false) ? '?images=0' : '') }), bar('Kaynağı göster', source));
       const source = async () => { wait(); await textView(); if (current()) stage.append(bar('Sayfa olarak göster', page)); };
-      const bar = (label, fn) => h('div', { class: 'preview-note html-bar' }, h('span', { class: 'grow' }, 'Güvenlik için sayfadaki betikler ve formlar çalıştırılmaz.'), btn(label, fn, 'small'));
+      const bar = (label, fn) => h('div', { class: 'preview-note html-bar' }, h('span', { class: 'grow' }, f.link ? 'Sayfa sunucudan getirildi; betikler ve formlar çalışmaz. Eksik görünüyorsa tarayıcıda açın.' : 'Güvenlik için sayfadaki betikler ve formlar çalıştırılmaz.'), btn(label, fn, 'small'));
       page();
     }
     else if (kind === 'office') {
@@ -233,4 +233,33 @@ export function openPreview(files, index, ctx) {
     renderPreview(stage, f);
   }
   show(i);
+}
+
+/** İletideki bağlantıyı tarayıcıda açmak yerine ön izleme penceresinde gösterir. İçerik sunucudan getirilir (yalnız tıklanınca). */
+export function openLink(url) {
+  let host = url;
+  try { host = new URL(url).host; } catch { /* olduğu gibi */ }
+  const stage = h('div', { class: 'preview-stage' });
+  const addr = h('span', { class: 'muted link-addr', title: url }, url);
+  const size = h('span', { class: 'muted' });
+  const down = h('a', { class: 'btn small', hidden: true }, icon('download'), 'İndir');
+  const outside = () => h('a', { class: 'btn small primary', href: url, target: '_blank', rel: 'noopener noreferrer' }, icon('link'), 'Tarayıcıda aç');
+  const copy = btn('Adresi kopyala', async () => { try { await navigator.clipboard.writeText(url); toast('Bağlantı kopyalandı', 'ok'); } catch { toast('Kopyalanamadı', 'err'); } }, 'small');
+  const bar = h('div', { class: 'preview-bar link-bar' }, icon('link'), addr, size, h('span', { class: 'grow' }), copy, down, outside());
+  const m = modal({ title: host, body: [bar, stage], wide: true, flush: true, onClose: () => stage.dispose?.() });
+  m.box.classList.add('preview');
+  stage.replaceChildren(h('div', { class: 'empty' }, h('span', { class: 'spin' }), 'Bağlantı getiriliyor…'));
+  post('/links/open', { url }).then(r => {
+    if (!stage.isConnected) return;
+    m.setTitle(r.filename || host);
+    size.textContent = fmtSize(r.size);
+    down.href = `/api/attachments/${r.id}/download`; down.hidden = false;
+    if (r.final && r.final !== url) { addr.textContent = r.final; addr.title = r.final; }
+    const f = { id: r.id, filename: r.filename, mime: r.mime, size: r.size, base: `/attachments/${r.id}`, link: true };
+    renderPreview(stage, f);
+  }).catch(e => {
+    if (!stage.isConnected) return;
+    stage.replaceChildren(h('div', { class: 'empty' }, h('b', {}, 'Ön izleme açılamadı'), h('div', { class: 'muted' }, e.message || 'Bağlantı getirilemedi'),
+      h('div', { class: 'muted' }, 'Giriş isteyen ya da yalnız tarayıcıda çalışan sayfalar burada gösterilemez.'), outside()));
+  });
 }

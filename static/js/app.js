@@ -177,6 +177,8 @@ async function boot() {
     { label: 'Klavye kısayolları', icon: 'menu', fn: shortcutsDialog },
     { label: store.get('img.block', false) ? 'İletilerdeki görselleri göster' : 'İletilerdeki uzak görselleri engelle', icon: 'eye',
       fn: () => { const on = !store.get('img.block', false); store.set('img.block', on); toast(on ? 'Uzak görseller engellenecek' : 'İletilerdeki görseller gösterilecek', 'ok'); } },
+    { label: store.get('link.inapp', true) ? 'Bağlantıları tarayıcıda aç' : 'Bağlantıları uygulama içinde ön izle', icon: 'link',
+      fn: () => { const on = !store.get('link.inapp', true); store.set('link.inapp', on); toast(on ? 'İletilerdeki bağlantılar ön izleme penceresinde açılacak' : 'İletilerdeki bağlantılar tarayıcıda açılacak', 'ok'); } },
     'sep',
     { label: 'Çıkış yap', icon: 'logout', fn: async () => { try { await del('/session'); } finally { location.reload(); } } },
   ]));

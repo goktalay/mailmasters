@@ -10,7 +10,7 @@ os.environ.update(MM_DATA_DIR=_tmp, MM_DEV_LOGIN='1', MM_ALLOW_PRIVATE_HOSTS='1'
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import ai, imapc, mailparse, preview, security, store, sync  # noqa: E402
+from app import ai, config, imapc, mailparse, preview, security, store, sync  # noqa: E402
 from app.main import app  # noqa: E402
 from tests import fakemail  # noqa: E402
 
@@ -714,6 +714,55 @@ class Flow(unittest.TestCase):
         self.assertFalse(down.headers['content-type'].startswith('text/html'))                               # doğrudan adres sayfa olarak açılmaz
         other = self.c.get('/api/attachments', params={'q': 'proje.zip'}).json()['files'][0]['id']
         self.assertEqual(self.c.get(f'/api/attachments/{other}/page').status_code, 415)
+
+    def test_08j_link_preview(self):
+        """İletideki bağlantı sunucudan getirilip ön izlenir: yönlendirme izlenir, tür ve ad bulunur, sayfa yalıtılır; iç ağ adresleri reddedilir."""
+        port, stop = fakemail.serve_links()
+        self.addCleanup(stop)
+        site = f'http://127.0.0.1:{port}'
+        self.assertEqual(self.c.post('/api/links/open', json={'url': site + '/git'}).status_code, 403)                     # X-MM başlığı yok
+        r = self.c.post('/api/links/open', headers=H, json={'url': site + '/git'}).json()
+        self.assertEqual((r['filename'], r['mime'], r['final']), ('fatura-118.pdf', 'application/pdf', site + '/indir.php?no=118'))
+        self.assertTrue(r['id'].startswith('L'))
+        down = self.c.get(f"/api/attachments/{r['id']}/download", params={'inline': 1})
+        self.assertEqual((down.headers['content-type'], down.content), ('application/pdf', b'%PDF-1.4 baglantidaki fatura'))
+        other = TestClient(app)                                                                                             # başka kullanıcı bu ön izlemeyi göremez
+        other.post('/api/session/dev', json={'email': 'baskasi@ornek.test'}, headers=H)
+        self.assertEqual(other.get(f"/api/attachments/{r['id']}/download").status_code, 404)
+        p = self.c.post('/api/links/open', headers=H, json={'url': site + '/sayfa'}).json()
+        self.assertEqual((p['mime'], p['filename']), ('text/html', 'sayfa.html'))
+        page = self.c.get(f"/api/attachments/{p['id']}/page")
+        csp = page.headers['content-security-policy']
+        self.assertIn('Sipariş özeti: ğüşiöç', page.text)                                                                   # iso-8859-9 → UTF-8
+        self.assertTrue(page.text.startswith(f'<base href="{site}/sayfa" target="_blank">'))
+        self.assertNotIn('script-src', csp)
+        self.assertNotIn('allow-scripts', csp)
+        for bad, code in (('/yok', 'link_status'), ('/dongu', 'link_redirects')):
+            self.assertEqual(self.c.post('/api/links/open', headers=H, json={'url': site + bad}).json()['code'], code)
+        for bad in ('file:///etc/passwd', 'javascript:alert(1)', 'http://', 'ftp://ornek.test/a'):
+            self.assertEqual(self.c.post('/api/links/open', headers=H, json={'url': bad}).json()['code'], 'link_bad_url')
+        config.ALLOW_PRIVATE_HOSTS = False                                                                                  # canlıdaki gibi: iç ağ ve yerel adres yok
+        try:
+            for bad in (site + '/git', 'http://localhost/', 'http://169.254.169.254/latest/meta-data/', 'http://[::1]/', 'http://10.0.0.5/'):
+                res = self.c.post('/api/links/open', headers=H, json={'url': bad})
+                self.assertEqual(res.status_code, 400, bad)
+                self.assertIn(res.json()['code'], ('link_blocked', 'link_bad_url'), bad)
+        finally:
+            config.ALLOW_PRIVATE_HOSTS = True
+        # İleti gövdesi: im verilince yalnız bizim betiğimiz çalışabilir; verilmezse hiç betik yok.
+        mid = self.c.get('/api/messages', params={'q': 'Sayfa eki'}).json()['messages'][0]['id']
+        plain = self.c.get(f'/api/messages/{mid}/body').headers['content-security-policy']
+        self.assertNotIn('script', plain)
+        tok = 'a' * 32
+        b = self.c.get(f'/api/messages/{mid}/body', params={'t': tok})
+        csp = b.headers['content-security-policy']
+        nonce = csp.split("script-src 'nonce-")[1].split("'")[0]
+        self.assertIn(f'<script nonce="{nonce}">', b.text)
+        self.assertIn(f"T='{tok}'", b.text)
+        self.assertNotIn('unsafe-inline\' ', csp.split('script-src')[1].split(';')[0])
+        self.assertTrue(csp.endswith('allow-scripts'))
+        self.assertNotIn('allow-same-origin', csp)
+        self.assertNotIn('script', self.c.get(f'/api/messages/{mid}/body', params={'t': '"><script>x'}).headers['content-security-policy'])
 
     def test_08i_threads(self):
         """Yanıt zinciri tek yazışmadır: gruplu listede tek satır, okuyucuda bütün iletiler; ilgisiz kişinin aynı konulu iletisi karışmaz."""

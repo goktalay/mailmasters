@@ -616,3 +616,10 @@ html[data-theme=dark] .map .leaflet-tile-pane { filter: invert(1) hue-rotate(180
 .tmsg .reader { flex: 1; min-height: 0; }
 .tmsg .reader-head h1 { display: none; }
 .tmsg .reader .only-narrow { display: none; }
+
+/* Bağlantı ön izlemesi */
+.link-bar { flex-wrap: nowrap; }
+.link-bar > svg { flex: none; color: var(--muted); }
+.link-bar .link-addr { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-bar .btn, .link-bar > .muted:not(.link-addr) { flex: none; white-space: nowrap; }
+.preview-stage .empty a.btn { margin-top: 10px; text-decoration: none; }

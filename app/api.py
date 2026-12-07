@@ -6,13 +6,14 @@ import html
 import json
 import mimetypes
 import re
+import secrets
 from email.utils import getaddresses
 from urllib.parse import quote as urlquote
 
 from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
 
-from . import agenda, aijson, config, geo, preview, projects, providers, security, shopping, smtpc, status, store, sync, threads, translate
+from . import agenda, aijson, config, geo, links, preview, projects, providers, security, shopping, smtpc, status, store, sync, threads, translate
 from . import db as dbm
 from .errors import Err
 from .imapc import Imap, ImapError
@@ -52,6 +53,17 @@ def _preview_mime(filename, mime):
     return mime if mime in PREVIEW_MIMES else PREVIEW_EXT.get(_ext(filename))
 _CID = re.compile(r'cid:([^"\'\s>)]+)', re.I)
 _REMOTE = re.compile(r'<img\b[^>]*\bsrc\s*=\s*["\']?\s*https?:', re.I)
+_BODY_TOKEN = re.compile(r'[A-Za-z0-9_-]{16,48}')
+# İleti çerçevesindeki tek betik: bağlantı tıklamasını ve birkaç kısayol tuşunu üst pencereye bildirir. İletinin içeriğine dokunmaz.
+BODY_SCRIPT = """(function(){var T='__T__',P=window.parent,C=Element.prototype.closest,G=Element.prototype.getAttribute;
+function send(m){m.mm=T;try{P.postMessage(m,'*')}catch(e){}}
+window.addEventListener('click',function(e){if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey)return;
+var t=e.target;if(!t||t.nodeType!==1)return;var a=C.call(t,'a[href],area[href]');if(!a)return;
+var raw=String(G.call(a,'href')||'');if(raw.charAt(0)==='#')return;var u=String(a.href||'');
+if(!/^(https?:|mailto:)/i.test(u))return;e.preventDefault();send({link:u})},true);
+var K={Delete:1,Escape:1,j:1,k:1,r:1,a:1,f:1,s:1,u:1,o:1,n:1,'/':1,'?':1};
+window.addEventListener('keydown',function(e){if(e.ctrlKey||e.metaKey||e.altKey)return;var k=e.key.length===1?e.key.toLowerCase():e.key;
+if(K[k]!==1)return;if(k==='/')e.preventDefault();send({key:e.key})},true)})();"""
 _URL = re.compile(r'(https?://[^\s<>"]+)')
 
 
@@ -593,7 +605,7 @@ BODY_STYLE = ('<style>html{color-scheme:light}body{font:14px/1.55 system-ui,-app
 
 
 @router.get('/messages/{message_id}/body')
-def message_body(message_id: int, images: int = 0, c: Ctx = Depends(ctx)):
+def message_body(message_id: int, images: int = 0, t: str = '', c: Ctx = Depends(ctx)):
     """İleti gövdesi, yalıtılmış bir çerçevede gösterilmek üzere. Betikler çalışmaz; uzak görseller ancak kullanıcı isterse yüklenir."""
     m = _message(c, message_id)
     if m['body_html']:
@@ -608,11 +620,18 @@ def message_body(message_id: int, images: int = 0, c: Ctx = Depends(ctx)):
         body = _CID.sub(inline, m['body_html'])
     else:
         body = '<pre>' + _URL.sub(r'<a href="\1">\1</a>', html.escape(m['body_text'] or '', quote=False)) + '</pre>'
-    doc = f'<!doctype html><html><head><meta charset="utf-8"><base target="_blank">{BODY_STYLE}</head><body>{body}</body></html>'
+    script, src, allow = '', '', ''
+    if _BODY_TOKEN.fullmatch(t):
+        # Yalnız bu tek kullanımlık imli (nonce) betik çalışır; iletinin kendi betikleri, olay öznitelikleri ve javascript: adresleri CSP ile engellidir.
+        nonce = secrets.token_urlsafe(16)
+        script = f'<script nonce="{nonce}">{BODY_SCRIPT.replace("__T__", t)}</script>'
+        src, allow = f" script-src 'nonce-{nonce}';", ' allow-scripts'
+    doc = f'<!doctype html><html><head><meta charset="utf-8">{script}<base target="_blank">{BODY_STYLE}</head><body>{body}</body></html>'
     img = "img-src data: https: http:" if images else "img-src data:"
     return Response(doc, media_type='text/html; charset=utf-8', headers={
-        'Content-Security-Policy': f"default-src 'none'; style-src 'unsafe-inline'; {img}; font-src data:; sandbox allow-popups allow-popups-to-escape-sandbox",
-        'Referrer-Policy': 'no-referrer'})
+        'Content-Security-Policy': f"default-src 'none';{src} style-src 'unsafe-inline'; {img}; font-src data:; form-action 'none'; base-uri 'none'; "
+                                   f"sandbox allow-popups allow-popups-to-escape-sandbox{allow}",
+        'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store'})
 
 
 @router.patch('/messages')
@@ -682,7 +701,7 @@ def attachments(request: Request, c: Ctx = Depends(ctx)):
 
 @router.get('/attachments/{att_id}/entry/{entry}/download')
 @router.get('/attachments/{att_id}/download')
-def attachment_download(att_id: int, entry: int | None = None, inline: int = 0, c: Ctx = Depends(ctx)):
+def attachment_download(att_id: str, entry: int | None = None, inline: int = 0, c: Ctx = Depends(ctx)):
     r = _att(c, att_id, entry)
     data = bytes(r['data'])
     mime = _preview_mime(r['filename'], r['mime']) if inline else None
@@ -705,7 +724,13 @@ def _pdf(data, name):
 
 def _att(c, att_id, entry=None):
     """Ek satırı; entry verilirse arşiv ekinin içindeki o sıradaki dosya (bellekte açılır, diske yazılmaz)."""
-    r = c.con.execute('SELECT a.filename, a.mime, a.size, a.sha, b.data FROM attachments a JOIN blobs b ON b.sha=a.sha WHERE a.id=?', (att_id,)).fetchone()
+    if str(att_id).startswith('L'):                     # iletideki bağlantıdan getirilen içerik (bellekte, kısa süreli)
+        r = links.get(c.uid, att_id)
+        if not r:
+            raise Err(404, 'not_found', 'Bağlantı ön izlemesinin süresi doldu; yeniden açın')
+    else:
+        r = c.con.execute('SELECT a.filename, a.mime, a.size, a.sha, b.data FROM attachments a JOIN blobs b ON b.sha=a.sha WHERE a.id=?',
+                          (_int(att_id) or 0,)).fetchone()
     if not r:
         raise Err(404, 'not_found', 'Dosya bulunamadı')
     if entry is None:
@@ -722,7 +747,7 @@ def _att(c, att_id, entry=None):
 
 @router.get('/attachments/{att_id}/entry/{entry}/pdf')
 @router.get('/attachments/{att_id}/pdf')
-def attachment_pdf(att_id: int, entry: int | None = None, c: Ctx = Depends(ctx)):
+def attachment_pdf(att_id: str, entry: int | None = None, c: Ctx = Depends(ctx)):
     """Office belgesi, sunum, tablo ve çizimlerin PDF'e çevrilmiş ön izlemesi (sunucudaki LibreOffice)."""
     r = _att(c, att_id, entry)
     pdf = preview.office_pdf(r['sha'], bytes(r['data']), _ext(r['filename']))
@@ -733,7 +758,7 @@ def attachment_pdf(att_id: int, entry: int | None = None, c: Ctx = Depends(ctx))
 
 @router.get('/attachments/{att_id}/entry/{entry}/entries')
 @router.get('/attachments/{att_id}/entries')
-def attachment_entries(att_id: int, entry: int | None = None, c: Ctx = Depends(ctx)):
+def attachment_entries(att_id: str, entry: int | None = None, c: Ctx = Depends(ctx)):
     """Arşivin (zip, rar, 7z, tar…) içindeki dosyaların listesi; hiçbir şey diske açılmaz ya da çalıştırılmaz."""
     r = _att(c, att_id, entry)
     out = preview.archive_entries(bytes(r['data']), _ext(r['filename']))
@@ -747,7 +772,7 @@ HTML_PAGE_MAX = 8 * 1024 * 1024
 
 @router.get('/attachments/{att_id}/entry/{entry}/page')
 @router.get('/attachments/{att_id}/page')
-def attachment_page(att_id: int, entry: int | None = None, images: int = 1, c: Ctx = Depends(ctx)):
+def attachment_page(att_id: str, entry: int | None = None, images: int = 1, c: Ctx = Depends(ctx)):
     """HTML ekini sayfa olarak gösterir: yalıtılmış çerçeve içindir. Betikler çalışmaz, formlar gönderilemez, sayfa oturuma erişemez
     (CSP sandbox: ayrı köken); yalnız biçim, yazı ve görseller yüklenir. Bağlantılar yeni sekmede açılır."""
     r = _att(c, att_id, entry)
@@ -759,15 +784,36 @@ def attachment_page(att_id: int, entry: int | None = None, images: int = 1, c: C
     except UnicodeDecodeError:
         text = data.decode('cp1254', errors='replace')
     img = 'img-src data: https: http:; media-src data:' if images else 'img-src data:'
-    return Response('<base target="_blank">' + text, media_type='text/html; charset=utf-8', headers={
-        'Content-Security-Policy': f"default-src 'none'; style-src 'unsafe-inline'; {img}; font-src data:; form-action 'none'; base-uri 'none'; "
+    head, style, fonts, base = '<base target="_blank">', "'unsafe-inline'", 'data:', "'none'"
+    if 'final' in r:                                    # bağlantı: göreli adresler özgün siteye göre çözülür; biçim ve yazı tipleri oradan yüklenir
+        head = f'<base href="{html.escape(r["final"], quote=True)}" target="_blank">'
+        style, fonts, base = "'unsafe-inline' https: http:", 'data: https:', 'https: http:'
+    return Response(head + text, media_type='text/html; charset=utf-8', headers={
+        'Content-Security-Policy': f"default-src 'none'; style-src {style}; {img}; font-src {fonts}; form-action 'none'; base-uri {base}; "
                                    'sandbox allow-popups allow-popups-to-escape-sandbox',
         'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=600'})
 
 
+_LINK_ERR = {'bad_url': 'Bağlantı adresi geçersiz', 'blocked': 'Bu adres iç ağa ait ya da izin verilmeyen bir kapı kullanıyor', 'dns': 'Site adı çözülemedi',
+             'too_big': 'İçerik ön izleme için çok büyük (en çok 30 MB)', 'timeout': 'Site zamanında yanıt vermedi', 'tls': 'Sitenin güvenlik sertifikası doğrulanamadı',
+             'redirects': 'Bağlantı çok fazla yönlendiriyor', 'failed': 'Siteye bağlanılamadı'}
+
+
+@router.post('/links/open')
+def link_open(body: dict = Body(...), c: Ctx = Depends(ctx)):
+    """İletideki bağlantıyı sunucudan getirir (yalnız kullanıcı tıklayınca; çerez gönderilmez, iç ağ adresleri reddedilir) ve ön izleme için
+    kısa süre bellekte tutar. Dönen anahtar ek uç noktalarında (/attachments/{anahtar}/…) kullanılır."""
+    try:
+        item = links.fetch(str(body.get('url') or ''))
+    except links.LinkError as e:
+        msg = f'Site {e.detail} hata kodu döndürdü' if e.code == 'status' else _LINK_ERR.get(e.code, 'Bağlantı açılamadı')
+        raise Err(400 if e.code in ('bad_url', 'blocked') else 502, 'link_' + e.code, msg)
+    return {'id': links.put(c.uid, item), 'url': item['url'], 'final': item['final'], 'filename': item['filename'], 'mime': item['mime'], 'size': item['size']}
+
+
 @router.get('/attachments/{att_id}/entry/{entry}/raw')
 @router.get('/attachments/{att_id}/raw')
-def attachment_raw(att_id: int, entry: int | None = None, c: Ctx = Depends(ctx)):
+def attachment_raw(att_id: str, entry: int | None = None, c: Ctx = Depends(ctx)):
     """Başka ön izlemesi olmayan dosyalar için: tür tahmini, ilk baytlar ve içindeki okunabilir metin."""
     r = _att(c, att_id, entry)
     data = bytes(r['data'])
@@ -776,7 +822,7 @@ def attachment_raw(att_id: int, entry: int | None = None, c: Ctx = Depends(ctx))
 
 @router.get('/attachments/{att_id}/entry/{entry}/text')
 @router.get('/attachments/{att_id}/text')
-def attachment_text(att_id: int, entry: int | None = None, c: Ctx = Depends(ctx)):
+def attachment_text(att_id: str, entry: int | None = None, c: Ctx = Depends(ctx)):
     """Metin dosyalarının ön izlemesi: içerik yalnız kaynak olarak döner (HTML / SVG çalıştırılmaz)."""
     r = _att(c, att_id, entry)
     if _ext(r['filename']) in preview.OFFICE_EXT:                     # LibreOffice yokken: belgenin düz metni

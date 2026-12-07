@@ -31,6 +31,7 @@ export async function compose(ctx, opts = {}) {
   const from = h('select', {}, accounts.map(a => h('option', { value: a.id, selected: src && src.account_id === a.id }, a.name ? `${a.name} <${a.email}>` : a.email)));
   const to = h('input', { placeholder: 'ornek@alan.com, …', autocomplete: 'off' }), cc = h('input', { autocomplete: 'off' }), bcc = h('input', { autocomplete: 'off' });
   const subject = h('input', { maxLength: 300 });
+  if (opts.to) to.value = opts.to;                                  // iletideki mailto: bağlantısı
   const editor = h('div', { class: 'editor', contentEditable: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'İleti metni' });
   const ccRow = h('div', { class: 'field', hidden: true }, h('span', {}, 'Bilgi'), cc);
   const bccRow = h('div', { class: 'field', hidden: true }, h('span', {}, 'Gizli'), bcc);
