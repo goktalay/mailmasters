@@ -46,7 +46,7 @@ Mastertool ailesinin bir üyesidir; üyelik ve giriş [mastertool.download](http
 
 - Python 3.12, FastAPI + uvicorn; arayüz derlemesiz ES modülleri (`static/`)
 - Her kullanıcının verisi kendi SQLite dosyasında (`MM_DATA_DIR/users/<id>/mail.db`, FTS5 arama)
-- Posta parolaları şifreli saklanır; ileti gövdeleri yalıtılmış çerçevede gösterilir, uzak görseller isteğe bağlıdır
+- Posta parolaları şifreli saklanır; ileti gövdeleri yalıtılmış çerçevede gösterilir, uzak görseller varsayılan olarak gösterilir (kullanıcı menüsünden engellenebilir)
 - Silme işlemleri yalnız Mail Masters'ta geçerlidir; sağlayıcıdaki asıl iletilere dokunulmaz
 
 ## Geliştirme

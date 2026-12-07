@@ -58,8 +58,9 @@ export async function renderReader(box, id, ctx, hooks = {}) {
   if (!m.seen) {
     patch('/messages', { ids: [id], seen: true }).then(() => { m.seen = 1; hooks.onChange?.(m); ctx.changed(); }).catch(() => {});
   }
-  const frame = h('iframe', { sandbox: 'allow-popups allow-popups-to-escape-sandbox', referrerPolicy: 'no-referrer', title: 'İleti içeriği', src: `/api/messages/${id}/body` });
-  const banner = m.remote_images ? h('div', { class: 'banner' }, 'Gizliliğiniz için uzak görseller gösterilmiyor.',
+  const frame = h('iframe', { sandbox: 'allow-popups allow-popups-to-escape-sandbox', referrerPolicy: 'no-referrer', title: 'İleti içeriği', src: `/api/messages/${id}/body` + (store.get('img.block', false) ? '' : '?images=1') });
+  // Uzak görseller varsayılan olarak gösterilir; kullanıcı menüsünden engellenebilir.
+  const banner = m.remote_images && store.get('img.block', false) ? h('div', { class: 'banner' }, 'Uzak görseller engellendi (kullanıcı menüsünden açabilirsiniz).',
     btn('Görselleri göster', e => { frame.src = `/api/messages/${id}/body?images=1`; e.currentTarget.parentElement.remove(); }, 'small')) : null;
 
   // Çeviri iletinin yerinde gösterilir; "Özgün" ileti çerçevesini geri getirir.

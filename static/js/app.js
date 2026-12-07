@@ -159,6 +159,8 @@ async function boot() {
     { label: 'Panel genişliklerini sıfırla', icon: 'panel', fn: () => { for (const k of ['tree-w', 'list-w', 'side-w']) { store.set('w.' + k, null); document.documentElement.style.removeProperty('--' + k); } } },
     { label: 'Chrome eklentisi', icon: 'download', fn: extensionDialog },
     { label: 'Klavye kısayolları', icon: 'menu', fn: shortcutsDialog },
+    { label: store.get('img.block', false) ? 'İletilerdeki görselleri göster' : 'İletilerdeki uzak görselleri engelle', icon: 'eye',
+      fn: () => { const on = !store.get('img.block', false); store.set('img.block', on); toast(on ? 'Uzak görseller engellenecek' : 'İletilerdeki görseller gösterilecek', 'ok'); } },
     'sep',
     { label: 'Çıkış yap', icon: 'logout', fn: async () => { try { await del('/session'); } finally { location.reload(); } } },
   ]));
