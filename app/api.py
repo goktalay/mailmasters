@@ -11,7 +11,7 @@ from urllib.parse import quote as urlquote
 from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
 
-from . import agenda, aijson, config, geo, preview, projects, providers, security, shopping, smtpc, status, store, sync
+from . import agenda, aijson, config, geo, preview, projects, providers, security, shopping, smtpc, status, store, sync, translate
 from . import db as dbm
 from .errors import Err
 from .imapc import Imap, ImapError
@@ -716,6 +716,37 @@ def attachment_text(att_id: int, c: Ctx = Depends(ctx)):
     except UnicodeDecodeError:
         text = data.decode('cp1254', errors='replace')
     return {'text': text, 'truncated': r['size'] > TEXT_PREVIEW_MAX}
+
+
+@router.post('/translate')
+def translate_item(body: dict = Body(...), c: Ctx = Depends(ctx)):
+    """İletiyi ya da eki çevirir (yalnız kullanıcı isteyince; içerik Anthropic'e gider). Sonuç saklanır."""
+    lang = str(body.get('lang') or 'tr')
+    mid, aid = _int(body.get('message_id')), _int(body.get('attachment_id'))
+    if lang not in translate.LANGS or (mid is None) == (aid is None):
+        raise Err(422, 'bad_request', 'Geçersiz çeviri isteği')
+    kind, ref = ('m', mid) if mid is not None else ('a', aid)
+    if not body.get('again'):
+        hit = translate.cached(c.con, kind, ref, lang)
+        if hit:
+            return hit
+    key = aijson.key_if_enabled(c.con)
+    if not key:
+        raise Err(409, 'ai_off', 'Çeviri yapay zekâ ile yapılır. Önce AI görünümünden yapay zekâyı açın.')
+    try:
+        if kind == 'm':
+            m = c.con.execute('SELECT subject, body_text, body_html FROM messages WHERE id=?', (mid,)).fetchone()
+            if not m:
+                raise Err(404, 'not_found', 'İleti bulunamadı')
+            content, cut = translate.message_content(m)
+        else:
+            r = _att(c, aid)
+            content, cut = translate.file_content(r['filename'] or '', r['mime'] or '', bytes(r['data']), TEXT_EXT)
+        return translate.run(c.con, key, kind, ref, lang, content, cut)
+    except translate.Unsupported as e:
+        raise Err(415, 'no_translation', str(e))
+    except aijson.AiError as e:
+        raise Err(502, 'ai_error', str(e))
 
 
 @router.patch('/attachments')

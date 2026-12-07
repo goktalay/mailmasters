@@ -528,3 +528,13 @@ html[data-theme=dark] .map .leaflet-tile-pane { filter: invert(1) hue-rotate(180
 .proj-welcome .empty { display: grid; justify-items: center; gap: 10px; margin: auto; color: var(--muted); text-align: center; padding: 40px; }
 .shop-side { margin-top: 10px; }
 .shop-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* Çeviri (ileti okuyucusu ve dosya ön izlemesi) */
+.tr-host { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100%; height: 100%; }
+.tr-host[hidden] { display: none; }
+.tr-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.tr-bar select { padding: 3px 6px; font-size: 13px; }
+.tr-bar svg { flex: none; color: var(--accent); }
+.tr-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 18px; background: var(--bg); }
+.tr-body h2 { font-size: 16px; margin-bottom: 10px; color: var(--head); overflow-wrap: anywhere; }
+.tr-body pre { font: inherit; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); margin: 0; background: none; border: 0; padding: 0; }

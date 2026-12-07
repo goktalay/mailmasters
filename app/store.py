@@ -64,6 +64,7 @@ def delete_messages(con, ids):
     marks = ','.join('?' * len(ids))
     con.execute(f'DELETE FROM msg_fts WHERE rowid IN ({marks})', ids)
     con.execute(f'DELETE FROM events WHERE auto=1 AND message_id IN ({marks})', ids)
+    con.execute(f"DELETE FROM translations WHERE (kind='m' AND ref IN ({marks})) OR (kind='a' AND ref IN (SELECT id FROM attachments WHERE message_id IN ({marks})))", list(ids) * 2)
     con.execute(f'DELETE FROM messages WHERE id IN ({marks})', ids)
     gc_blobs(con)
 

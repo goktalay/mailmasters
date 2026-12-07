@@ -1,6 +1,7 @@
 // Ek ön izlemesi: görsel, PDF, ses, video ve metin dosyaları pencere içinde açılır; diğer türler için indirme önerilir.
 // HTML / SVG gibi dosyalar yalnız kaynak metni olarak gösterilir, asla çalıştırılmaz.
 import { get } from './api.js';
+import { showTranslation } from './translate.js';
 import { btn, fmtSize, h, icon, iconBtn, modal } from './ui.js';
 
 const EXT = {
@@ -27,6 +28,21 @@ export function previewKind(f) {
   if (OFFICE.has(ext)) return 'office';
   if (ARCHIVE.has(ext) || mime === 'application/zip') return 'archive';
   return MIME[mime] || EXT[ext] || (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml' || TEXT.has(ext) ? 'text' : 'raw');
+}
+
+const TR_IMAGE = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
+/** Çevrilebilen ön izlemeler: metin, Office belgesi, PDF ve içinde yazı olabilecek görseller. */
+export function canTranslate(f) {
+  const kind = previewKind(f);
+  return kind === 'text' || kind === 'office' || kind === 'pdf' || (kind === 'image' && TR_IMAGE.has(extOf(f)));
+}
+/** Ön izleme alanında dosyanın çevirisini gösterir; "Özgün" ön izlemeyi yeniden çizer. */
+export async function translatePreview(stage, f) {
+  const host = h('div', { class: 'tr-host' });
+  if (!await showTranslation(host, { attachment_id: f.id }, () => renderPreview(stage, f))) return;
+  stage.dispose?.(); stage.dispose = null;
+  stage.dataset.file = 'tr' + f.id;                                 // süren ön izleme yüklemesi çevirinin üstüne yazmasın
+  stage.replaceChildren(host);
 }
 
 /** Dosyayı verilen alana çizer (pencere ve Dosyalar görünümündeki yan panel aynı işlevi kullanır). */
@@ -123,7 +139,8 @@ export function openPreview(files, index, ctx) {
   const size = h('span', { class: 'muted' });
   const open = btn('İletiyi aç', () => { const id = files[i].message_id; m.close(); ctx.openMessage(id); }, 'small', 'mail');
   const down = h('a', { class: 'btn small primary' }, icon('download'), 'İndir');
-  const bar = h('div', { class: 'preview-bar' }, prev, pos, next, size, h('span', { class: 'grow' }), open, down);
+  const tr = btn('Çevir', () => translatePreview(stage, files[i]), 'small', 'translate');
+  const bar = h('div', { class: 'preview-bar' }, prev, pos, next, size, h('span', { class: 'grow' }), tr, open, down);
   const onKey = e => {
     if (e.target.closest?.('input, textarea, video, audio')) return;
     if (e.key === 'ArrowLeft') show(i - 1); else if (e.key === 'ArrowRight') show(i + 1);
@@ -141,7 +158,7 @@ export function openPreview(files, index, ctx) {
     pos.hidden = prev.hidden = next.hidden = files.length < 2;
     prev.disabled = i === 0; next.disabled = i === files.length - 1;
     size.textContent = fmtSize(f.size);
-    open.hidden = !f.message_id;
+    open.hidden = !f.message_id; tr.hidden = !canTranslate(f);
     down.href = `/api/attachments/${f.id}/download`;
     renderPreview(stage, f);
   }

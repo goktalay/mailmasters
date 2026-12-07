@@ -2,6 +2,7 @@
 import { get, patch, post } from './api.js';
 import { pickFolder } from './tree.js';
 import { openPreview } from './preview.js';
+import { showTranslation } from './translate.js';
 import { btn, confirmBox, drag, fail, fmtCount, fmtDate, fmtFull, fmtSize, h, icon, iconBtn, menu, modal, person, sortBtn, splitter, store, toast } from './ui.js';
 
 const QUICK = [['all', 'Tümü'], ['unread', 'Okunmamış'], ['flagged', 'Yıldızlı'], ['att', 'Ekli']];
@@ -61,6 +62,15 @@ export async function renderReader(box, id, ctx, hooks = {}) {
   const banner = m.remote_images ? h('div', { class: 'banner' }, 'Gizliliğiniz için uzak görseller gösterilmiyor.',
     btn('Görselleri göster', e => { frame.src = `/api/messages/${id}/body?images=1`; e.currentTarget.parentElement.remove(); }, 'small')) : null;
 
+  // Çeviri iletinin yerinde gösterilir; "Özgün" ileti çerçevesini geri getirir.
+  const trHost = h('div', { class: 'tr-host', hidden: true });
+  const original = () => { trHost.hidden = true; trHost.replaceChildren(); frame.hidden = false; if (banner) banner.hidden = false; trBtn.classList.remove('on'); };
+  const trBtn = iconBtn('translate', 'Çevir', async () => {
+    if (!trHost.hidden) { original(); return; }
+    if (!await showTranslation(trHost, { message_id: id }, original)) return;
+    trHost.hidden = false; frame.hidden = true; if (banner) banner.hidden = true; trBtn.classList.add('on');
+  });
+
   const star = iconBtn('star', 'Yıldızla', async () => {
     await patch('/messages', { ids: [id], flagged: !m.flagged });
     m.flagged = m.flagged ? 0 : 1;
@@ -87,7 +97,7 @@ export async function renderReader(box, id, ctx, hooks = {}) {
       btn('İlet', () => ctx.compose({ forward: m }), 'small', 'forward'),
     ],
     m.deleted ? btn('Geri yükle', async () => { await patch('/messages', { ids: [id], deleted: false }); ctx.changed(); hooks.onGone?.(id); }, 'small') : null,
-    h('span', { class: 'grow' }), star,
+    h('span', { class: 'grow' }), m.draft ? null : trBtn, star,
     iconBtn('more', 'Diğer işlemler', e => menu(e.currentTarget, [
       { label: 'Klasöre taşı', icon: 'move', fn: () => moveMessages([id], ctx).catch(fail) },
       { label: 'Projeye ekle', icon: 'briefcase', fn: () => addToProject([id], ctx).catch(fail) },
@@ -114,7 +124,7 @@ export async function renderReader(box, id, ctx, hooks = {}) {
   const evs = m.events.length ? h('div', { class: 'atts' }, m.events.map(e => h('span', { class: 'chip', onclick: () => ctx.go('calendar', { date: e.start }) },
     icon('calendar'), `${e.title} — ${fmtFull(e.start)}`))) : null;
 
-  box.replaceChildren(h('div', { class: 'reader-head' }, actions, h('h1', {}, m.subject || '(konu yok)'), meta, atts, evs), ...(banner ? [banner] : []), frame);
+  box.replaceChildren(h('div', { class: 'reader-head' }, actions, h('h1', {}, m.subject || '(konu yok)'), meta, atts, evs), ...(banner ? [banner] : []), frame, trHost);
 }
 
 /** Bir iletiyi pencere içinde açar (dosyalar, takvim, arama görünümlerinden). */

@@ -594,6 +594,51 @@ class Flow(unittest.TestCase):
             aijson.ask_json = real
             self.c.put('/api/ai', headers=H, json={'enabled': False})
 
+    def test_08f_translate(self):
+        """Çeviri yalnız AI açıkken ve istenince yapılır; yalnız o iletinin / dosyanın içeriği gider, sonuç saklanır."""
+        from app import aijson
+        mid = self.c.get('/api/search', params={'q': 'hakediş'}).json()['messages'][0]['id']
+        files = self.c.get('/api/attachments').json()['files']
+        self.assertEqual(self.c.post('/api/translate', headers=H, json={'message_id': mid}).status_code, 409)        # AI kapalı
+        self.c.put('/api/ai', headers=H, json={'key': 'sk-ant-test-0000', 'enabled': True})
+        sent, real = [], aijson.ask_json
+
+        def fake(api_key, system, user, schema, max_tokens=16000):
+            sent.append((system, user))
+            out = {'source_language': 'Turkish', 'text': 'Translated body'}
+            return dict(out, subject='Translated subject') if 'subject' in schema['properties'] else out
+        aijson.ask_json = fake
+        try:
+            r = self.c.post('/api/translate', headers=H, json={'message_id': mid, 'lang': 'en'}).json()
+            self.assertEqual((r['subject'], r['text'], r['source'], r['cached']), ('Translated subject', 'Translated body', 'Turkish', False))
+            self.assertIn('into English', sent[0][0])
+            self.assertIn('hakediş', sent[0][1].lower())
+            self.assertNotIn('@', sent[0][1].split('<body>')[0])                                               # adresler gitmez
+            self.assertTrue(self.c.post('/api/translate', headers=H, json={'message_id': mid, 'lang': 'en'}).json()['cached'])
+            self.assertEqual(len(sent), 1)                                                                     # kayıtlı çeviri için dışarı çıkılmaz
+            self.c.post('/api/translate', headers=H, json={'message_id': mid, 'lang': 'en', 'again': True})
+            self.assertEqual(len(sent), 2)
+            self.assertEqual(self.c.post('/api/translate', headers=H, json={'message_id': mid, 'lang': 'xx'}).status_code, 422)
+            kinds = {}
+            for f in files:
+                res = self.c.post('/api/translate', headers=H, json={'attachment_id': f['id'], 'lang': 'tr'})
+                kinds[f['filename'].rsplit('.', 1)[-1].lower()] = res.status_code
+                if res.status_code == 200:
+                    self.assertEqual(res.json()['text'], 'Translated body')
+            self.assertIn(200, kinds.values(), kinds)
+            self.assertTrue(set(kinds.values()) <= {200, 415}, kinds)
+            blocks = [u[0]['type'] for _, u in sent if isinstance(u, list)]
+            self.assertTrue(set(blocks) <= {'document', 'image'}, blocks)
+
+            def broken(*a, **kw):
+                raise aijson.AiError('Claude hizmetine ulaşılamadı.')
+            aijson.ask_json = broken
+            res = self.c.post('/api/translate', headers=H, json={'message_id': mid, 'lang': 'de'})
+            self.assertEqual((res.status_code, res.json()['message']), (502, 'Claude hizmetine ulaşılamadı.'))
+        finally:
+            aijson.ask_json = real
+            self.c.put('/api/ai', headers=H, json={'enabled': False})
+
     def test_08d_shopping(self):
         """Yalnız gerçekten alışveriş yapılan firmalar listelenir; reklamlar ne firma üretir ne de firmanın iletilerinde görünür."""
         files = self.c.get('/api/attachments').json()['total']

@@ -2,7 +2,7 @@
 import { get, patch, post, del } from './api.js';
 import { mailPane, moveFiles, moveMessages } from './mailpane.js';
 import { folderMenu, nest, pickFolder, renderTree } from './tree.js';
-import { openPreview, renderPreview } from './preview.js';
+import { canTranslate, openPreview, renderPreview, translatePreview } from './preview.js';
 import { $, ask, btn, confirmBox, drag, fail, fmtCount, fmtDate, fmtSize, h, icon, iconBtn, menu, sortBtn, sortRows, sortTh, splitter, store, toast } from './ui.js';
 import { accountSettings, accountWizard, jobError, ROLE } from './wizard.js';
 
@@ -255,8 +255,9 @@ export function filesView(ctx) {
   // Sağ panel: seçilen dosyanın ön izlemesi. Dar ekranda panel yerine pencere açılır.
   const stage = h('div', { class: 'preview-stage' }), sideName = h('b', { class: 'grow' }), sideSize = h('span', { class: 'muted' });
   const sideOpen = btn('İletiyi aç', () => ctx.openMessage(st.cur.message_id), 'small', 'mail'), sideDown = h('a', { class: 'icon-btn', title: 'İndir', 'aria-label': 'İndir' }, icon('download'));
+  const sideTr = iconBtn('translate', 'Çevir', () => translatePreview(stage, st.cur));
   const side = h('aside', { class: 'files-side', hidden: true }, splitter({ name: 'side-w', min: 320, max: 1400, side: 'l' }),
-    h('div', { class: 'preview-bar' }, sideName, sideSize, sideOpen,
+    h('div', { class: 'preview-bar' }, sideName, sideSize, sideTr, sideOpen,
       btn('Ayrı aç', () => { const set = previewSet(st.cur); openPreview(set, set.indexOf(st.cur), ctx); }, 'small', 'expand'), sideDown,
       iconBtn('close', 'Ön izlemeyi kapat', () => closeSide())),
     stage);
@@ -267,7 +268,7 @@ export function filesView(ctx) {
     if (matchMedia('(max-width: 1000px)').matches) { const set = previewSet(f); openPreview(set, set.indexOf(f), ctx); return; }
     st.cur = f; side.hidden = false; body.classList.add('narrow');        // ön izleme açıkken ikincil sütunlar gizlenir: yatay kaydırma olmaz
     sideName.textContent = f.filename || 'dosya'; sideName.title = f.filename || ''; sideSize.textContent = fmtSize(f.size);
-    sideDown.href = `/api/attachments/${f.id}/download`;
+    sideDown.href = `/api/attachments/${f.id}/download`; sideTr.hidden = !canTranslate(f);
     renderPreview(stage, f); mark();
   }
   const q = h('input', { type: 'search', placeholder: 'Dosya adı ara', oninput: () => { clearTimeout(q.t); q.t = setTimeout(() => { st.q = q.value; load(); }, 250); } });

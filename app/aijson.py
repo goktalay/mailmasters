@@ -1,7 +1,7 @@
-"""Yapay zekâ ile sınıflandırma: Claude'dan şemaya uyan JSON yanıtı alır (proje adayları, alışveriş firmaları).
+"""Yapay zekâ ile sınıflandırma ve çeviri: Claude'dan şemaya uyan JSON yanıtı alır (proje adayları, alışveriş firmaları, çeviri).
 
-Yalnız kullanıcı AI'yi açmış ve anahtar tanımlıysa çalışır. Çağıran modül ne gönderdiğini kendi belgesinde yazar; buradan
-ileti gövdesi geçmez. Hata durumunda çağıran kurallara döner.
+Yalnız kullanıcı AI'yi açmış ve anahtar tanımlıysa çalışır. Çağıran modül ne gönderdiğini kendi belgesinde yazar: taramalarda
+ileti gövdesi gitmez; çeviride (app/translate.py) yalnız kullanıcının çevirmek istediği ileti ya da dosya gider.
 """
 import json
 import logging
@@ -37,7 +37,7 @@ def key_if_enabled(con):
 
 
 def ask_json(api_key, system, user, schema, max_tokens=16000):
-    """Tek model çağrısı; yanıt şemaya uyan bir sözlüktür. Testlerde yerine sahte işlev konur."""
+    """Tek model çağrısı; yanıt şemaya uyan bir sözlüktür. user: metin ya da içerik blokları. Testlerde yerine sahte işlev konur."""
     try:
         client = anthropic.Anthropic(api_key=api_key, max_retries=2)
         with client.messages.stream(

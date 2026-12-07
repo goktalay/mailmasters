@@ -108,8 +108,12 @@ CREATE TABLE shop_hidden(vendor TEXT PRIMARY KEY);            -- kullanıcının
     7: """
 CREATE TABLE shop_ai(vendor TEXT PRIMARY KEY, purchased INT NOT NULL, name TEXT DEFAULT '', category TEXT DEFAULT '', at INT);   -- yapay zekâ kararı
 """,
+    8: """
+CREATE TABLE translations(kind TEXT NOT NULL, ref INT NOT NULL, lang TEXT NOT NULL, subject TEXT DEFAULT '', text TEXT NOT NULL, source TEXT DEFAULT '',
+  truncated INT DEFAULT 0, at INT, PRIMARY KEY(kind, ref, lang));   -- kind: 'm' ileti, 'a' ek
+""",
 }
-USER_VERSION = 7
+USER_VERSION = 8
 
 _init_lock = threading.Lock()
 _ready = set()
