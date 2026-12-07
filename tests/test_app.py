@@ -84,13 +84,13 @@ class Units(unittest.TestCase):
         self.assertEqual(preview.office_text(xlsx, 'xlsx'), '— Sayfa 1 —\nÜrün\t12.5\nKalem\t3')
         self.assertIsNone(preview.office_text(b'zip degil', 'docx'))
         z = preview.archive_entries(zipped({'a/b.txt': 'x' * 10, 'c.bin': b'12'}), 'zip')
-        self.assertEqual((z['total'], z['entries'][0]), (2, {'name': 'a/b.txt', 'size': 10, 'dir': False}))
+        self.assertEqual((z['total'], z['entries'][0]), (2, {'n': 0, 'name': 'a/b.txt', 'size': 10, 'dir': False}))
         t = io.BytesIO()
         with tarfile.open(fileobj=t, mode='w:gz') as tar:
             info = tarfile.TarInfo('klasor/not.txt')
             info.size = 3
             tar.addfile(info, io.BytesIO(b'abc'))
-        self.assertEqual(preview.archive_entries(t.getvalue(), 'tgz')['entries'], [{'name': 'klasor/not.txt', 'size': 3, 'dir': False}])
+        self.assertEqual(preview.archive_entries(t.getvalue(), 'tgz')['entries'], [{'n': 0, 'name': 'klasor/not.txt', 'size': 3, 'dir': False}])
         self.assertIsNone(preview.archive_entries(b'bozuk', 'zip'))
         self.assertEqual(preview.describe(b'Rar!\x1a\x07'), 'RAR arşivi')
         self.assertTrue(preview.hexdump(b'MZ\x90\x00abc').startswith('00000000  4d 5a 90 00 61 62 63'))
@@ -665,6 +665,34 @@ class Flow(unittest.TestCase):
         finally:
             aijson.ask_json = real
             self.c.put('/api/ai', headers=H, json={'enabled': False})
+
+    def test_08g_archives(self):
+        """Zip ve rar eklerinin içindeki klasör yapısı listelenir; içindeki dosya eklerle aynı kurallarla ön izlenir (diske açılmaz, SVG çalışmaz)."""
+        from app import preview
+        fakemail.seed_archives(self.world)
+        self.resync()
+        files = {f['filename']: f['id'] for f in self.c.get('/api/attachments', params={'q': 'proje.'}).json()['files']}
+        self.assertEqual(set(files), {'proje.zip', 'proje.rar'})
+        kinds = ['proje.zip'] + (['proje.rar'] if preview.libarchive else [])
+        for name in kinds:
+            aid = files[name]
+            d = self.c.get(f'/api/attachments/{aid}/entries').json()
+            names = {e['name'].rstrip('/'): e for e in d['entries'] if not e['dir']}
+            self.assertEqual(set(names), {'proje/okubeni.txt', 'proje/cizimler/plan.svg', 'proje/cizimler/logo.png', 'proje/belgeler/teklif.pdf', 'notlar.md'}, name)
+            base = f'/api/attachments/{aid}/entry'
+            self.assertIn('İkinci satır', self.c.get(f"{base}/{names['proje/okubeni.txt']['n']}/text").json()['text'])
+            svg = self.c.get(f"{base}/{names['proje/cizimler/plan.svg']['n']}/download", params={'inline': 1})
+            self.assertTrue(svg.headers['content-type'].startswith('application/octet-stream') or 'sandbox' in svg.headers['content-security-policy'], svg.headers)
+            self.assertIn('<script>', self.c.get(f"{base}/{names['proje/cizimler/plan.svg']['n']}/text").json()['text'])      # yalnız kaynak metni
+            png = self.c.get(f"{base}/{names['proje/cizimler/logo.png']['n']}/download", params={'inline': 1})
+            self.assertEqual((png.headers['content-type'], png.content), ('image/png', fakemail.PNG))
+            pdf = self.c.get(f"{base}/{names['proje/belgeler/teklif.pdf']['n']}/download", params={'inline': 1})
+            self.assertEqual(pdf.headers['content-type'], 'application/pdf')
+            down = self.c.get(f"{base}/{names['notlar.md']['n']}/download")
+            self.assertIn('attachment', down.headers['content-disposition'])
+            self.assertEqual(self.c.get(f'{base}/999/download').status_code, 404)
+        if not preview.libarchive:
+            self.assertEqual(self.c.get(f"/api/attachments/{files['proje.rar']}/entries").status_code, 415)
 
     def test_08d_shopping(self):
         """Yalnız gerçekten alışveriş yapılan firmalar listelenir; reklamlar ne firma üretir ne de firmanın iletilerinde görünür."""

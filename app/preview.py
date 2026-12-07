@@ -153,29 +153,101 @@ def office_text(data, ext):
 
 # ---- arşiv içeriği -------------------------------------------------------------------------------
 
+try:                                    # RAR, 7z, CAB, ISO…: sistemdeki libarchive ile (yoksa yalnız zip / tar okunur)
+    import libarchive
+except Exception:                       # paket ya da libarchive.so yok
+    libarchive = None
+
+ENTRY_MAX = 256 * 1024 * 1024           # arşivden çıkarılan tek dosyanın üst sınırı (sıkıştırma bombasına karşı)
+TAR_EXT = ('tar', 'tgz', 'gz', 'bz2', 'tbz2', 'xz', 'txz')
+RAW_EXT = ('gz', 'bz2', 'xz', 'zst', 'lz4', 'lzma')      # tek dosyalık sıkıştırma
+
+
+def _walk(data, ext):
+    """Arşivdeki öğeleri sırayla verir: (ad, boyut, klasör mü, okuyucu). Okuyucu en çok ENTRY_MAX bayt döndürür ya da None (çok büyük).
+    Hiçbir şey diske açılmaz. Desteklenmeyen / bozuk arşivde ValueError."""
+    def capped(chunks):
+        buf, n = [], 0
+        for c in chunks:
+            n += len(c)
+            if n > ENTRY_MAX:
+                return None
+            buf.append(bytes(c))
+        return b''.join(buf)
+
+    bio = io.BytesIO(data)
+    if zipfile.is_zipfile(bio):
+        z = zipfile.ZipFile(bio)
+        for i in z.infolist():
+            def read(i=i):
+                if i.file_size > ENTRY_MAX:
+                    return None
+                with z.open(i) as fh:
+                    return capped(iter(lambda: fh.read(1 << 20), b''))
+            yield i.filename, i.file_size, i.is_dir(), read
+        return
+    if ext in TAR_EXT:
+        try:
+            t = tarfile.open(fileobj=io.BytesIO(data), mode='r:*')
+        except tarfile.ReadError:
+            t = None
+        if t is not None:
+            with t:
+                for m in t:
+                    def read(m=m):
+                        fh = t.extractfile(m) if m.isfile() and m.size <= ENTRY_MAX else None
+                        return capped(iter(lambda: fh.read(1 << 20), b'')) if fh else None
+                    yield m.name, m.size, m.isdir(), read
+            return
+    if libarchive is None:
+        raise ValueError('libarchive yok')
+    for fmt in ((None, 'raw') if ext in RAW_EXT else (None,)):
+        try:
+            with (libarchive.memory_reader(data, format_name='raw') if fmt else libarchive.memory_reader(data)) as arc:
+                for e in arc:
+                    yield (e.pathname or 'data').replace('\\', '/'), e.size or 0, bool(e.isdir), (lambda e=e: capped(e.get_blocks()))
+            return
+        except libarchive.ArchiveError as err:
+            last = err
+    raise ValueError(str(last)[:200])
+
+
 def archive_entries(data, ext):
-    """Dönüş: {'entries': [{name, size, dir}], 'total', 'truncated'} ya da None."""
+    """Dönüş: {'entries': [{n, name, size, dir}], 'total', 'truncated'} ya da None. n: öğenin arşivdeki sırası (archive_entry için)."""
     out, total = [], 0
     try:
-        if zipfile.is_zipfile(io.BytesIO(data)):
-            for i in zipfile.ZipFile(io.BytesIO(data)).infolist():
-                total += 1
-                if len(out) < ENTRIES_MAX:
-                    out.append({'name': i.filename, 'size': i.file_size, 'dir': i.is_dir()})
-        elif ext in ('tar', 'tgz', 'gz', 'bz2', 'tbz2', 'xz', 'txz'):
-            try:
-                with tarfile.open(fileobj=io.BytesIO(data), mode='r:*') as t:
-                    for m in t:
-                        total += 1
-                        if len(out) < ENTRIES_MAX:
-                            out.append({'name': m.name, 'size': m.size, 'dir': m.isdir()})
-            except tarfile.ReadError:
-                return None
-        else:
+        for name, size, is_dir, _ in _walk(data, ext):
+            if len(out) < ENTRIES_MAX:
+                out.append({'n': total, 'name': name, 'size': size, 'dir': is_dir})
+            total += 1
+    except (zipfile.BadZipFile, tarfile.TarError, EOFError, OSError, ValueError, RuntimeError):
+        if not out:
             return None
-    except (zipfile.BadZipFile, EOFError, OSError, ValueError):
-        return None
     return {'entries': out, 'total': total, 'truncated': total > len(out)}
+
+
+_entry_cache, _entry_lock = {}, threading.Lock()      # son açılan arşiv dosyaları (ön izleme aynı dosyayı birkaç kez ister)
+
+
+def archive_entry(key, data, ext, n):
+    """Arşivin n. öğesi: (ad, içerik) ya da None (yok, klasör, şifreli, okunamadı). Çok büyükse (ad, None)."""
+    with _entry_lock:
+        if (key, n) in _entry_cache:
+            return _entry_cache[(key, n)]
+    found = None
+    try:
+        for i, (name, _size, is_dir, read) in enumerate(_walk(data, ext)):
+            if i == n:
+                found = None if is_dir else (name, read())
+                break
+    except (zipfile.BadZipFile, tarfile.TarError, EOFError, OSError, ValueError, RuntimeError):
+        return None
+    if found and found[1] is not None and len(found[1]) <= 32 * 1024 * 1024:
+        with _entry_lock:
+            while len(_entry_cache) >= 8:
+                _entry_cache.pop(next(iter(_entry_cache)))
+            _entry_cache[(key, n)] = found
+    return found
 
 
 # ---- son çare: dosya türü ve ilk baytlar ------------------------------------------------------------------

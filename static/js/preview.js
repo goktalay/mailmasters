@@ -16,7 +16,8 @@ const TEXT = new Set(['txt', 'csv', 'tsv', 'log', 'md', 'json', 'xml', 'html', '
 // Sunucuda LibreOffice ile PDF'e çevrilenler (app/preview.py OFFICE_EXT ile aynı)
 const OFFICE = new Set(['doc', 'docx', 'docm', 'dot', 'dotx', 'odt', 'ott', 'rtf', 'wpd', 'pages', 'xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'ods', 'ots', 'numbers',
   'ppt', 'pptx', 'pptm', 'pps', 'ppsx', 'pot', 'potx', 'odp', 'otp', 'key', 'vsd', 'vsdx', 'odg', 'pub', 'cdr', 'emf', 'wmf', 'tif', 'tiff', 'psd', 'dxf', 'eps']);
-const ARCHIVE = new Set(['zip', 'jar', 'apk', 'epub', 'tar', 'tgz', 'gz', 'bz2', 'tbz2', 'xz', 'txz']);
+const ARCHIVE = new Set(['zip', 'jar', 'apk', 'epub', 'tar', 'tgz', 'gz', 'bz2', 'tbz2', 'xz', 'txz', 'rar', '7z', 'cab', 'iso', 'lzh', 'lha', 'cpio', 'zst']);
+const ARCHIVE_MIME = new Set(['application/zip', 'application/x-zip-compressed', 'application/vnd.rar', 'application/x-rar-compressed', 'application/x-rar', 'application/x-7z-compressed']);
 const MODEL = new Set(['stl', 'obj', 'ply', 'glb', 'gltf', '3mf', 'step', 'stp', 'iges', 'igs', 'brep', 'brp']);
 
 const extOf = f => ((f.filename || '').includes('.') ? f.filename.split('.').pop().toLowerCase() : '');
@@ -26,7 +27,7 @@ export function previewKind(f) {
   const ext = extOf(f), mime = f.mime || '';
   if (MODEL.has(ext)) return 'model';
   if (OFFICE.has(ext)) return 'office';
-  if (ARCHIVE.has(ext) || mime === 'application/zip') return 'archive';
+  if (ARCHIVE.has(ext) || ARCHIVE_MIME.has(mime)) return 'archive';
   return MIME[mime] || EXT[ext] || (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml' || TEXT.has(ext) ? 'text' : 'raw');
 }
 
@@ -45,9 +46,68 @@ export async function translatePreview(stage, f) {
   stage.replaceChildren(host);
 }
 
+/**
+ * Arşiv görünümü: solda klasör ağacı, ortada seçilen klasörün içeriği, sağda seçilen dosyanın ön izlemesi.
+ * Dosyalar sunucuda bellekte açılır; ön izleme eklerle aynı kurallarla yapılır (HTML / SVG yalnız kaynak olarak).
+ */
+function archiveView(f, r) {
+  const nf = new Intl.NumberFormat('tr-TR');
+  const root = { name: f.filename || 'Arşiv', path: '', dirs: new Map(), files: [], open: true };
+  const dirAt = parts => parts.reduce((d, name) => {
+    if (!d.dirs.has(name)) d.dirs.set(name, { name, path: d.path + name + '/', dirs: new Map(), files: [], open: false });
+    return d.dirs.get(name);
+  }, root);
+  for (const e of r.entries) {
+    const parts = e.name.split('/').filter(p => p && p !== '.');
+    if (!parts.length) continue;
+    if (e.dir) dirAt(parts); else dirAt(parts.slice(0, -1)).files.push({ n: e.n, name: parts.at(-1), size: e.size });
+  }
+  const count = d => d.files.length + [...d.dirs.values()].reduce((n, x) => n + count(x), 0);
+  let cur = root, picked = null;
+  while (!cur.files.length && cur.dirs.size === 1) { cur = cur.dirs.values().next().value; cur.open = true; }      // tek klasörlü arşiv: içine in
+  const treeEl = h('div', { class: 'arc-tree' }), listEl = h('div', { class: 'arc-list' }), pv = h('div', { class: 'preview-stage arc-stage' });
+  const pvName = h('b', { class: 'grow' }), pvSize = h('span', { class: 'muted' }), pvDown = h('a', { class: 'btn small' }, icon('download'), 'İndir');
+  const pvBox = h('div', { class: 'arc-pv' }, h('div', { class: 'preview-bar' }, iconBtn('back', 'Dosya listesine dön', () => pick(null), 'arc-back'), pvName, pvSize, pvDown), pv);
+  const el = h('div', { class: 'arc' }, treeEl, listEl, pvBox);
+  const sorted = (items) => [...items].sort((a, b) => a.name.localeCompare(b.name, 'tr', { numeric: true }));
+
+  function drawTree() {
+    const node = (d, depth) => {
+      const row = h('div', { class: 'arc-node' + (d === cur ? ' on' : ''), title: d.name, onclick: () => { d.open = d === cur ? !d.open : true; go(d); } },
+        h('span', { class: 'twist ' + (d.dirs.size ? (d.open ? 'open' : '') : 'none') }, icon('chevron')), icon(d === root ? 'file' : 'folder'), h('span', { class: 'label' }, d.name),
+        h('span', { class: 'count' }, nf.format(count(d))));
+      row.style.paddingLeft = 6 + depth * 14 + 'px';
+      return [row, d.open ? sorted(d.dirs.values()).map(x => node(x, depth + 1)) : null];
+    };
+    treeEl.replaceChildren(...node(root, 0).flat(Infinity).filter(Boolean));
+  }
+  function drawList() {
+    const up = cur !== root ? h('tr', { class: 'click', onclick: () => go(parentOf(cur)) }, h('td', { class: 'path' }, icon('back'), '..'), h('td', {})) : null;
+    listEl.replaceChildren(h('table', { class: 'grid' },
+      h('thead', {}, h('tr', {}, h('th', {}, cur === root ? `Arşivdeki dosyalar (${nf.format(r.total)})` : cur.path), h('th', {}, 'Boyut'))),
+      h('tbody', {}, up,
+        sorted(cur.dirs.values()).map(d => h('tr', { class: 'click', onclick: () => { d.open = true; go(d); } }, h('td', { class: 'path' }, icon('folder'), d.name), h('td', { class: 'muted' }, `${nf.format(count(d))} dosya`))),
+        sorted(cur.files).map(x => h('tr', { class: 'click' + (picked === x ? ' on' : ''), onclick: () => pick(x) }, h('td', { class: 'path' }, icon('file'), x.name), h('td', { style: 'white-space:nowrap' }, fmtSize(x.size)))),
+        !cur.dirs.size && !cur.files.length ? h('tr', {}, h('td', { class: 'muted' }, 'Bu klasör boş'), h('td', {})) : null)),
+    ...(r.truncated ? [h('div', { class: 'preview-note' }, `Arşivdeki ilk ${nf.format(r.entries.length)} öğe gösteriliyor.`)] : []));
+  }
+  const parentOf = d => { let p = root; for (const name of d.path.split('/').filter(Boolean).slice(0, -1)) p = p.dirs.get(name); return p; };
+  function go(d) { cur = d; for (let p = d; p !== root; p = parentOf(p)) parentOf(p).open = true; drawTree(); drawList(); }
+  function pick(x) {
+    picked = x; el.classList.toggle('has-file', !!x); drawList();
+    if (!x) { pv.dispose?.(); pv.dispose = null; pv.replaceChildren(h('div', { class: 'empty' }, icon('file'), 'Ön izlemek için bir dosya seçin')); return; }
+    const base = `/attachments/${f.id}/entry/${x.n}`;
+    pvName.textContent = x.name; pvName.title = cur.path + x.name; pvSize.textContent = fmtSize(x.size); pvDown.href = '/api' + base + '/download';
+    renderPreview(pv, { id: `${f.id}-${x.n}`, filename: x.name, mime: '', size: x.size, base });
+  }
+  el.dispose = () => pv.dispose?.();
+  drawTree(); drawList(); pick(null);
+  return el;
+}
+
 /** Dosyayı verilen alana çizer (pencere ve Dosyalar görünümündeki yan panel aynı işlevi kullanır). */
 export async function renderPreview(stage, f) {
-  const base = `/attachments/${f.id}`, url = '/api' + base + '/download', kind = previewKind(f);
+  const base = f.base || `/attachments/${f.id}`, url = '/api' + base + '/download', kind = previewKind(f);      // f.base: arşivin içindeki dosya
   stage.dispose?.(); stage.dispose = null;                          // önceki 3B sahnenin kaynaklarını bırak
   stage.dataset.file = f.id;
   const current = () => stage.dataset.file === String(f.id) && stage.isConnected;
@@ -82,7 +142,8 @@ export async function renderPreview(stage, f) {
       wait();
       try {
         const r = await get(base + '/entries'), nf = new Intl.NumberFormat('tr-TR');
-        put(h('div', { class: 'archive' }, h('table', { class: 'grid' },
+        if (!f.base) { const v = archiveView(f, r); put(v); if (current()) stage.dispose = v.dispose; }      // klasör ağacı + dosyalar + seçilen dosyanın ön izlemesi
+        else put(h('div', { class: 'archive' }, h('table', { class: 'grid' },   // arşiv içindeki arşiv: yalnız liste
           h('thead', {}, h('tr', {}, h('th', {}, `Arşivdeki dosyalar (${nf.format(r.total)})`), h('th', {}, 'Boyut'))),
           h('tbody', {}, r.entries.map(e => h('tr', {}, h('td', { class: 'path' }, icon(e.dir ? 'folder' : 'file'), e.name), h('td', { style: 'white-space:nowrap' }, e.dir ? '' : fmtSize(e.size)))))),
         r.truncated ? note(`İlk ${nf.format(r.entries.length)} öğe gösteriliyor.`) : null));

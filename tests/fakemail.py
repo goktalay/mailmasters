@@ -341,6 +341,34 @@ def seed_projects(world):
                 flags=['\\Seen'], date=now - 5000 - n * 300)
 
 
+def rar4(files):
+    """Sıkıştırmasız (store) RAR4 arşivi üretir: [(ad, içerik)]. Yalnız sınama için; gerçek rar aracı gerekmez."""
+    import struct
+    import zlib
+
+    def block(body):
+        return struct.pack('<H', zlib.crc32(body) & 0xffff) + body
+    out = b'Rar!\x1a\x07\x00' + block(struct.pack('<BHH', 0x73, 0, 13) + b'\0' * 6)
+    for name, data in files:
+        nm = name.replace('/', '\\').encode()
+        out += block(struct.pack('<BHHIIBIIBBHI', 0x74, 0x8000, 32 + len(nm), len(data), len(data), 0, zlib.crc32(data), 0x5a8e0000, 20, 0x30, len(nm), 0x20) + nm) + data
+    return out + block(struct.pack('<BHH', 0x7b, 0x4000, 7))
+
+
+def seed_archives(world):
+    """İçinde klasörler olan zip ve rar ekleri (arşiv ön izlemesi denemesi)."""
+    import io
+    import zipfile
+    files = [('proje/okubeni.txt', 'Proje dosyaları bu arşivdedir.\nİkinci satır.'.encode()), ('proje/cizimler/plan.svg', b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+             ('proje/cizimler/logo.png', PNG), ('proje/belgeler/teklif.pdf', b'%PDF-1.4 arsivdeki teklif'), ('notlar.md', b'# Notlar\n- bir\n- iki')]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        for name, data in files:
+            z.writestr(name, data)
+    world.boxes['INBOX'].add(make('Can Öztürk <can@firma.test>', 'demo@ornek.test', 'Proje arşivi', 'Arşivler ektedir.', None, time.time() - 30,
+                                  attachments=[('proje.zip', 'application/zip', buf.getvalue()), ('proje.rar', 'application/vnd.rar', rar4(files))], msgid='<arsiv-1@firma.test>'))
+
+
 def seed_shopping(world):
     """Gerçek alışveriş iletileri ile aynı ve başka firmalardan reklamlar (alışveriş görünümü denemesi)."""
     now = time.time()
@@ -367,6 +395,7 @@ if __name__ == '__main__':
     seed_agenda(w)
     seed_projects(w)
     seed_shopping(w)
+    seed_archives(w)
     if len(sys.argv) > 1:                                   # python -m tests.fakemail <klasör>: klasördeki dosyalar ek olarak gelir (ön izleme denemesi)
         files = [(n, 'application/octet-stream', open(os.path.join(sys.argv[1], n), 'rb').read()) for n in sorted(os.listdir(sys.argv[1]))]
         w.boxes['INBOX'].add(make('Zeynep Kaya <zeynep@ajans.test>', w.user, 'Örnek dosyalar', 'Dosyalar ekte.', None, time.time(), files,

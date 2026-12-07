@@ -106,6 +106,18 @@ office_kur() {
   log "LibreOffice kuruldu"
 }
 
+# ---- libarchive (RAR / 7z / CAB / ISO ön izlemesi) ---------------------------------------------
+# Çoğu sistemde zaten kuruludur; yoksa kurulmaya çalışılır. Kurulamazsa yalnız zip ve tar arşivleri ön izlenir.
+arsiv_kur() {
+  ldconfig -p 2>/dev/null | grep -q 'libarchive\.so' && return 0
+  command -v apt-get >/dev/null 2>&1 || { log "libarchive yok; RAR / 7z ön izlemesi kapalı"; return 0; }
+  export DEBIAN_FRONTEND=noninteractive
+  timeout 300 apt-get install -y -q --no-install-recommends libarchive13t64 >>"$LOG" 2>&1 || timeout 300 apt-get install -y -q --no-install-recommends libarchive13 >>"$LOG" 2>&1 \
+    || { log "UYARI: libarchive kurulamadı (bkz. $LOG); RAR / 7z ön izlemesi kapalı"; return 0; }
+  systemctl restart "$SERVICE" || true      # kitaplık süreç açılırken yüklenir
+  log "libarchive kuruldu (RAR / 7z ön izlemesi)"
+}
+
 # ---- IP konum veritabanı (Harita görünümü) ---------------------------------------------------
 # İletinin gönderildiği IP'nin şehri sunucuda, yerel dosyadan bulunur (IP dışarı sorulmaz). DB-IP City Lite (CC BY 4.0) ayda bir
 # yenilenir; indirilemezse yayın bozulmaz, haritada yalnız ileti ve fotoğraf konumları görünür. Atlamak için: MM_SKIP_GEOIP=1
@@ -141,6 +153,7 @@ saglik() {
 systemctl restart "$SERVICE" || true
 if saglik; then
   log "TAMAM: $V yayında (önceki: ${ONCEKI_V:-yok})"
+  arsiv_kur || true
   geoip_kur || true
   office_kur || true
   exit 0

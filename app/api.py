@@ -4,6 +4,7 @@ import codecs
 import hashlib
 import html
 import json
+import mimetypes
 import re
 from email.utils import getaddresses
 from urllib.parse import quote as urlquote
@@ -636,11 +637,10 @@ def attachments(request: Request, c: Ctx = Depends(ctx)):
     return {'files': [dict(r) for r in rows], 'total': total, 'size': size or 0}
 
 
+@router.get('/attachments/{att_id}/entry/{entry}/download')
 @router.get('/attachments/{att_id}/download')
-def attachment_download(att_id: int, inline: int = 0, c: Ctx = Depends(ctx)):
-    r = c.con.execute('SELECT a.filename, a.mime, b.data FROM attachments a JOIN blobs b ON b.sha=a.sha WHERE a.id=?', (att_id,)).fetchone()
-    if not r:
-        raise Err(404, 'not_found', 'Dosya bulunamadı')
+def attachment_download(att_id: int, entry: int | None = None, inline: int = 0, c: Ctx = Depends(ctx)):
+    r = _att(c, att_id, entry)
     data = bytes(r['data'])
     mime = _preview_mime(r['filename'], r['mime']) if inline else None
     if mime == 'application/pdf' and not data.startswith(b'%PDF-'):
@@ -660,47 +660,59 @@ def _pdf(data, name):
         'X-Frame-Options': 'SAMEORIGIN', 'Cache-Control': 'private, max-age=3600'})
 
 
-def _att(c, att_id, cols='a.filename, a.mime, a.size, a.sha, b.data'):
-    r = c.con.execute(f'SELECT {cols} FROM attachments a JOIN blobs b ON b.sha=a.sha WHERE a.id=?', (att_id,)).fetchone()
+def _att(c, att_id, entry=None):
+    """Ek satırı; entry verilirse arşiv ekinin içindeki o sıradaki dosya (bellekte açılır, diske yazılmaz)."""
+    r = c.con.execute('SELECT a.filename, a.mime, a.size, a.sha, b.data FROM attachments a JOIN blobs b ON b.sha=a.sha WHERE a.id=?', (att_id,)).fetchone()
     if not r:
         raise Err(404, 'not_found', 'Dosya bulunamadı')
-    return r
+    if entry is None:
+        return r
+    got = preview.archive_entry(r['sha'], bytes(r['data']), _ext(r['filename']), entry)
+    if not got:
+        raise Err(404, 'not_found', 'Arşivdeki dosya okunamadı (şifreli ya da bozuk olabilir)')
+    name, data = got
+    if data is None:
+        raise Err(413, 'too_big', 'Bu dosya arşivden ön izleme için çok büyük')
+    name = name.rstrip('/').rsplit('/', 1)[-1] or 'dosya'
+    return {'filename': name, 'mime': mimetypes.guess_type(name)[0] or 'application/octet-stream', 'size': len(data), 'sha': hashlib.sha256(data).hexdigest(), 'data': data}
 
 
+@router.get('/attachments/{att_id}/entry/{entry}/pdf')
 @router.get('/attachments/{att_id}/pdf')
-def attachment_pdf(att_id: int, c: Ctx = Depends(ctx)):
+def attachment_pdf(att_id: int, entry: int | None = None, c: Ctx = Depends(ctx)):
     """Office belgesi, sunum, tablo ve çizimlerin PDF'e çevrilmiş ön izlemesi (sunucudaki LibreOffice)."""
-    r = _att(c, att_id)
+    r = _att(c, att_id, entry)
     pdf = preview.office_pdf(r['sha'], bytes(r['data']), _ext(r['filename']))
     if pdf is None:
         raise Err(415, 'no_preview', 'Bu belge PDF\'e çevrilemedi')
     return _pdf(pdf, f"filename*=UTF-8''{urlquote((r['filename'] or 'belge') + '.pdf')}")
 
 
+@router.get('/attachments/{att_id}/entry/{entry}/entries')
 @router.get('/attachments/{att_id}/entries')
-def attachment_entries(att_id: int, c: Ctx = Depends(ctx)):
-    """Arşivin (zip, tar, gz…) içindeki dosyaların listesi; hiçbir şey açılmaz ya da çalıştırılmaz."""
-    r = _att(c, att_id)
+def attachment_entries(att_id: int, entry: int | None = None, c: Ctx = Depends(ctx)):
+    """Arşivin (zip, rar, 7z, tar…) içindeki dosyaların listesi; hiçbir şey diske açılmaz ya da çalıştırılmaz."""
+    r = _att(c, att_id, entry)
     out = preview.archive_entries(bytes(r['data']), _ext(r['filename']))
     if out is None:
         raise Err(415, 'no_preview', 'Bu arşiv okunamadı')
     return out
 
 
+@router.get('/attachments/{att_id}/entry/{entry}/raw')
 @router.get('/attachments/{att_id}/raw')
-def attachment_raw(att_id: int, c: Ctx = Depends(ctx)):
+def attachment_raw(att_id: int, entry: int | None = None, c: Ctx = Depends(ctx)):
     """Başka ön izlemesi olmayan dosyalar için: tür tahmini, ilk baytlar ve içindeki okunabilir metin."""
-    r = _att(c, att_id)
+    r = _att(c, att_id, entry)
     data = bytes(r['data'])
     return {'kind': preview.describe(data), 'mime': r['mime'], 'size': r['size'], 'hex': preview.hexdump(data), 'strings': preview.strings(data)}
 
 
+@router.get('/attachments/{att_id}/entry/{entry}/text')
 @router.get('/attachments/{att_id}/text')
-def attachment_text(att_id: int, c: Ctx = Depends(ctx)):
+def attachment_text(att_id: int, entry: int | None = None, c: Ctx = Depends(ctx)):
     """Metin dosyalarının ön izlemesi: içerik yalnız kaynak olarak döner (HTML / SVG çalıştırılmaz)."""
-    r = c.con.execute('SELECT a.filename, a.mime, a.size, b.data FROM attachments a JOIN blobs b ON b.sha=a.sha WHERE a.id=?', (att_id,)).fetchone()
-    if not r:
-        raise Err(404, 'not_found', 'Dosya bulunamadı')
+    r = _att(c, att_id, entry)
     if _ext(r['filename']) in preview.OFFICE_EXT:                     # LibreOffice yokken: belgenin düz metni
         text = preview.office_text(bytes(r['data']), _ext(r['filename']))
         if not text:

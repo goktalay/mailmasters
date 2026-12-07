@@ -37,7 +37,7 @@ export async function showTranslation(host, what, onOriginal) {
       if (mine !== turn || !view.isConnected) return;
       info.textContent = [r.source ? `${SOURCE[r.source] || r.source} dilinden çevrildi` : 'Çevrildi', r.truncated ? 'metnin yalnız başı' : '', r.cached ? 'kayıtlı çeviri' : ''].filter(Boolean).join(' · ');
       again.hidden = false;
-      body.replaceChildren(r.subject ? h('h2', {}, r.subject) : null, h('pre', { dir: 'auto' }, r.text));
+      body.replaceChildren(...(r.subject ? [h('h2', {}, r.subject)] : []), h('pre', { dir: 'auto' }, r.text));
     } catch (e) {
       if (mine !== turn || !view.isConnected) return;
       body.replaceChildren(h('div', { class: 'empty' }, icon('translate'), e.message || 'Çeviri yapılamadı'));
