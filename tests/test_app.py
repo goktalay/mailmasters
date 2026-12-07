@@ -715,6 +715,31 @@ class Flow(unittest.TestCase):
         other = self.c.get('/api/attachments', params={'q': 'proje.zip'}).json()['files'][0]['id']
         self.assertEqual(self.c.get(f'/api/attachments/{other}/page').status_code, 415)
 
+    def test_08i_threads(self):
+        """Yanıt zinciri tek yazışmadır: gruplu listede tek satır, okuyucuda bütün iletiler; ilgisiz kişinin aynı konulu iletisi karışmaz."""
+        fakemail.seed_threads(self.world)
+        self.resync()
+        flat = self.c.get('/api/messages', params={'limit': 200}).json()
+        g = self.c.get('/api/messages', params={'limit': 200, 'threads': 1}).json()
+        self.assertEqual(sum(len(m.get('thread_ids', [m['id']])) for m in g['messages']), flat['total'])       # her ileti tam bir satırda
+        self.assertLess(g['total'], flat['total'])
+        row = next(m for m in g['messages'] if m['subject'] == 'Ynt: Depo teslim planı')                    # en yeni iletisiyle temsil edilir
+        self.assertEqual((row['thread_n'], len(row['thread_ids']), row['thread_out'], row['thread_unread']), (5, 5, 1, 5))
+        self.assertEqual(sorted(row['thread_who']), ['Burak Şahin', 'Elif Arslan'])
+        th = self.c.get(f"/api/messages/{row['id']}/thread").json()['messages']
+        self.assertEqual([m['snippet'][:12] for m in th], ['Teslimatı sa', 'Salı uygun, ', 'Saat 10:00 g', 'Ben de orada', 'Başlıksız ya'])
+        other = next(m for m in g['messages'] if m['snippet'].startswith('Aynı konu'))
+        self.assertNotIn('thread_ids', other)                                                               # ortak muhatap yok: ayrı kalır
+        inbox = self.c.get('/api/messages', params={'limit': 200, 'threads': 1, 'rfolder': next(f for f in self.c.get('/api/tree/accounts').json()['accounts'][0]['folders'] if f['role'] == 'inbox')['id']}).json()
+        r2 = next(m for m in inbox['messages'] if m['id'] == row['id'])
+        self.assertEqual((r2['thread_n'], len(r2['thread_ids'])), (5, 4))                                   # gelen kutusunda 4'ü görünür, yazışma 5 ileti
+        self.assertNotIn('thread_ids', self.c.get('/api/messages', params={'threads': 1, 'q': 'Depo'}).json()['messages'][0])   # aramada gruplanmaz
+        self.c.patch('/api/messages', headers=H, json={'ids': row['thread_ids'], 'deleted': True})
+        self.assertFalse([m for m in self.c.get('/api/messages', params={'limit': 200, 'threads': 1}).json()['messages'] if m['id'] == row['id']])
+        trash = self.c.get('/api/messages', params={'box': 'trash', 'threads': 1, 'limit': 200}).json()['messages']
+        self.assertEqual(next(m for m in trash if m['id'] == row['id'])['thread_n'], 5)
+        self.c.patch('/api/messages', headers=H, json={'ids': row['thread_ids'], 'deleted': False})
+
     def test_08d_shopping(self):
         """Yalnız gerçekten alışveriş yapılan firmalar listelenir; reklamlar ne firma üretir ne de firmanın iletilerinde görünür."""
         files = self.c.get('/api/attachments').json()['total']

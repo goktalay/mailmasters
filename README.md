@@ -21,6 +21,8 @@ Mastertool ailesinin bir üyesidir; üyelik ve giriş [mastertool.download](http
 - **Arşiv ön izlemesi**: zip, rar, 7z, tar ve benzeri eklerde solda klasör ağacı, ortada dosyalar, sağda seçilen dosyanın ön izlemesi. Dosyalar
   sunucuda bellekte açılır, diske yazılmaz (`app/preview.py`; rar / 7z için sistemdeki libarchive kullanılır).
 - **HTML ekleri**: sayfa olarak gösterilir; yalıtılmış çerçevede açılır, betikler ve formlar çalışmaz, oturuma erişemez. "Kaynağı göster" düz metni verir.
+- **Yazışmalar**: bir ileti ve ona yazılan yanıtlar listede tek satırdır; okuyucuda yazışmanın bütün iletileri sırayla görünür
+  (`app/threads.py`; liste başlığındaki düğmeyle kapatılabilir, aramada kapalıdır).
 - **Kişiler görünümü**: rehber, gruplar, birden çok adresi tek kişiye bağlama, iletileri kişiye göre görme
 - **Dosyalar görünümü**: tüm ekler tek listede, kendi dosya klasörlerinize taşınabilir
 - **Takvim**: gün / hafta / ay / yıl; iletiyi takvime koyma ve uyarı kurma

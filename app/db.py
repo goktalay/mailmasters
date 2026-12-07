@@ -112,8 +112,19 @@ CREATE TABLE shop_ai(vendor TEXT PRIMARY KEY, purchased INT NOT NULL, name TEXT 
 CREATE TABLE translations(kind TEXT NOT NULL, ref INT NOT NULL, lang TEXT NOT NULL, subject TEXT DEFAULT '', text TEXT NOT NULL, source TEXT DEFAULT '',
   truncated INT DEFAULT 0, at INT, PRIMARY KEY(kind, ref, lang));   -- kind: 'm' ileti, 'a' ek
 """,
+    9: """
+ALTER TABLE messages ADD COLUMN thread_id INT;                 -- yazışma: aynı zincirdeki iletiler aynı değeri taşır (app/threads.py)
+ALTER TABLE messages ADD COLUMN thread_subj TEXT DEFAULT '';   -- "Re:" ön eki atılmış, küçük harfli konu
+ALTER TABLE messages ADD COLUMN thread_re INT DEFAULT 0;
+UPDATE messages SET thread_id=id;
+CREATE INDEX messages_thread ON messages(thread_id);
+CREATE INDEX messages_tsubj ON messages(account_id, thread_subj);
+CREATE TABLE msg_refs(ref TEXT NOT NULL, message_id INT NOT NULL REFERENCES messages(id) ON DELETE CASCADE);
+CREATE INDEX msg_refs_ref ON msg_refs(ref);
+CREATE INDEX msg_refs_msg ON msg_refs(message_id);
+""",
 }
-USER_VERSION = 8
+USER_VERSION = 9
 
 _init_lock = threading.Lock()
 _ready = set()

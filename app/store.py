@@ -4,7 +4,7 @@ import json
 import re
 
 from . import db as dbm
-from . import agenda, geo, shopping
+from . import agenda, geo, shopping, threads
 from .mailparse import parse
 
 _TOKEN = re.compile(r'[\w@.\-]+', re.U)
@@ -49,6 +49,7 @@ def add_message(con, account_id, raw, *, seen=0, flagged=0, draft=0, outgoing=0,
                     (mid, a['filename'][:255], a['mime'], len(a['data']), sha, a['cid'], a['inline']))
     ip, ip_kind = ('', '') if outgoing or draft else geo.origin(raw)
     con.execute('UPDATE messages SET origin_ip=?, origin_kind=? WHERE id=?', (ip, ip_kind, mid))
+    threads.assign(con, mid)
     geo.scan_message(con, mid, p['text'], p['html'])
     agenda.scan_message(con, mid)
     shopping.scan_message(con, mid)

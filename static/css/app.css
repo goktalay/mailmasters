@@ -594,3 +594,25 @@ html[data-theme=dark] .map .leaflet-tile-pane { filter: invert(1) hue-rotate(180
 .preview-stage .html-bar { display: flex; align-items: center; gap: 10px; flex: none; }
 .preview-stage:has(> .html-bar) > iframe { flex: 1; height: auto; min-height: 0; }
 .preview-stage:has(> .html-bar) > pre { flex: 1; min-height: 0; overflow: auto; align-self: stretch; }
+
+/* Yazışma (gruplu iletiler) */
+.row .tcount { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 9px; font-size: 11px; font-weight: 600; line-height: 17px; background: var(--hover); color: var(--muted); vertical-align: 1px; }
+.row.unread .tcount { background: var(--acc); color: #fff; }
+.thread-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.thread-head h1 { flex: 1; min-width: 0; font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; }
+.thread-head .chip { flex: none; cursor: default; }
+.thread { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+.tmsg { flex: none; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.tmsg.open { flex: 1 0 440px; }
+.tmsg-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 14px; border: 0; background: var(--bg2); color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.tmsg-head:hover { background: var(--hover); }
+.tmsg.open > .tmsg-head { border-bottom: 1px solid var(--line); }
+.tmsg-head .ic { width: 15px; height: 15px; flex: none; color: var(--muted); }
+.tmsg-head b { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--head); }
+.tmsg.was-unread .tmsg-head b { color: var(--acc); }
+.tmsg-head .to, .tmsg-head .snip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.tmsg-head .to { flex: 0 1 auto; max-width: 30%; }
+.tmsg-head .when { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tmsg .reader { flex: 1; min-height: 0; }
+.tmsg .reader-head h1 { display: none; }
+.tmsg .reader .only-narrow { display: none; }

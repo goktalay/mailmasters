@@ -32,8 +32,11 @@ class World:
             self.boxes[name] = Mailbox(name, flags)
 
 
-def make(frm, to, subject, text, html=None, date=None, attachments=(), msgid=None, inline=None, received=(), origin_ip=None):
+def make(frm, to, subject, text, html=None, date=None, attachments=(), msgid=None, inline=None, received=(), origin_ip=None, reply_to=None, refs=None):
     m = EmailMessage()
+    if reply_to:
+        m['In-Reply-To'] = reply_to
+        m['References'] = refs or reply_to
     for line in received:                                       # en üstteki en son sunucu, en alttaki iletinin yola çıktığı yer
         m['Received'] = line
     if origin_ip:
@@ -355,6 +358,21 @@ def rar4(files):
     return out + block(struct.pack('<BHH', 0x7b, 0x4000, 7))
 
 
+def seed_threads(world):
+    """Bir yazışma: gelen ileti, benim yanıtım, karşı yanıt, başkasının yanıtı; ayrıca başlıksız (yalnız konudan) bağlanan bir yanıt."""
+    now = time.time()
+    inbox, sent = world.boxes['INBOX'], world.boxes['Sent']
+    inbox.add(make('Elif Arslan <elif@tedarik.test>', 'demo@ornek.test', 'Depo teslim planı', 'Teslimatı salı günü yapabiliriz.', None, now - 4000, msgid='<depo-1@tedarik.test>'))
+    sent.add(make('Demo <demo@ornek.test>', 'elif@tedarik.test', 'Re: Depo teslim planı', 'Salı uygun, saat kaçta?', None, now - 3500, msgid='<depo-2@ornek.test>',
+                  reply_to='<depo-1@tedarik.test>'))
+    inbox.add(make('Elif Arslan <elif@tedarik.test>', 'demo@ornek.test', 'Re: Depo teslim planı', 'Saat 10:00 gibi.', None, now - 3000, msgid='<depo-3@tedarik.test>',
+                   reply_to='<depo-2@ornek.test>', refs='<depo-1@tedarik.test> <depo-2@ornek.test>'))
+    inbox.add(make('Burak Şahin <burak@tedarik.test>', 'demo@ornek.test, elif@tedarik.test', 'RE: Depo teslim planı', 'Ben de orada olacağım.', None, now - 2500,
+                   msgid='<depo-4@tedarik.test>', reply_to='<depo-3@tedarik.test>', refs='<depo-1@tedarik.test> <depo-2@ornek.test> <depo-3@tedarik.test>'))
+    inbox.add(make('Elif Arslan <elif@tedarik.test>', 'demo@ornek.test', 'Ynt: Depo teslim planı', 'Başlıksız yanıt: irsaliye ektedir.', None, now - 2000, msgid='<depo-5@tedarik.test>'))
+    inbox.add(make('Yabancı <biri@baska.test>', 'demo@ornek.test', 'Re: Depo teslim planı', 'Aynı konu, ilgisiz kişi.', None, now - 1500, msgid='<depo-x@baska.test>'))
+
+
 def seed_archives(world):
     """İçinde klasörler olan zip ve rar ekleri (arşiv ön izlemesi denemesi)."""
     import io
@@ -398,6 +416,7 @@ if __name__ == '__main__':
     seed_projects(w)
     seed_shopping(w)
     seed_archives(w)
+    seed_threads(w)
     if len(sys.argv) > 1:                                   # python -m tests.fakemail <klasör>: klasördeki dosyalar ek olarak gelir (ön izleme denemesi)
         files = [(n, 'application/octet-stream', open(os.path.join(sys.argv[1], n), 'rb').read()) for n in sorted(os.listdir(sys.argv[1]))]
         w.boxes['INBOX'].add(make('Zeynep Kaya <zeynep@ajans.test>', w.user, 'Örnek dosyalar', 'Dosyalar ekte.', None, time.time(), files,

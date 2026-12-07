@@ -12,7 +12,7 @@ from urllib.parse import quote as urlquote
 from fastapi import APIRouter, Body, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
 
-from . import agenda, aijson, config, geo, preview, projects, providers, security, shopping, smtpc, status, store, sync, translate
+from . import agenda, aijson, config, geo, preview, projects, providers, security, shopping, smtpc, status, store, sync, threads, translate
 from . import db as dbm
 from .errors import Err
 from .imapc import Imap, ImapError
@@ -514,10 +514,53 @@ def messages(request: Request, c: Ctx = Depends(ctx)):
     where, args = _where(c, p)
     limit = max(1, min(_int(p.get('limit'), 50), 200))
     offset = max(0, _int(p.get('offset'), 0))
+    if p.get('threads') == '1' and not p.get('q'):
+        return _thread_list(c, p, where, args, limit, offset)
     total = c.con.execute(f'SELECT COUNT(*), SUM(m.seen=0), SUM(m.size) FROM messages m WHERE {where}', args).fetchone()
     rows = c.con.execute(f'SELECT {LIST_COLS} FROM messages m WHERE {where} ORDER BY {_order(p, MSG_SORT, "date")}, m.id DESC LIMIT ? OFFSET ?',
                          args + [limit, offset]).fetchall()
     return {'messages': [_row(r) for r in rows], 'total': total[0], 'unread': total[1] or 0, 'size': total[2] or 0}
+
+
+_TKEY = 'CASE WHEN m.draft=1 THEN -m.id ELSE COALESCE(m.thread_id, m.id) END'       # taslaklar gruplanmaz
+_TWHO = "CASE WHEN m.outgoing=1 THEN '' ELSE REPLACE(COALESCE(NULLIF(m.from_name,''), m.from_addr), ',', ' ') END"
+
+
+def _thread_list(c, p, where, args, limit, offset):
+    """Yazışmalara göre gruplu liste: her yazışma, süzgece uyan en yeni iletisiyle tek satırdır.
+
+    thread_ids: yazışmanın bu listede görünen iletileri (toplu işlemler bunlara uygulanır); thread_n: yazışmadaki toplam ileti."""
+    threads.ensure(c.con)
+    total = c.con.execute(f'SELECT COUNT(DISTINCT {_TKEY}), SUM(m.seen=0), SUM(m.size) FROM messages m WHERE {where}', args).fetchone()
+    # Tek MAX(): SQLite gruplanmamış sütunları en yeni iletinin satırından alır.
+    rows = c.con.execute(
+        f"SELECT {LIST_COLS}, MAX(m.date) AS _latest, SUM(m.seen=0) AS thread_unread, SUM(m.flagged) AS thread_flagged, SUM(m.has_att) AS thread_att, "
+        f"SUM(m.size) AS thread_size, GROUP_CONCAT(m.id) AS thread_ids, GROUP_CONCAT(DISTINCT {_TWHO}) AS thread_who, SUM(m.outgoing) AS thread_out, "
+        "(SELECT COUNT(*) FROM messages x WHERE x.thread_id=m.thread_id AND x.draft=0 AND x.deleted=m.deleted) AS thread_n "
+        f"FROM messages m WHERE {where} GROUP BY {_TKEY} ORDER BY {_order(p, MSG_SORT, 'date')}, m.id DESC LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
+    out = []
+    for r in rows:
+        d = _row(r)
+        d.pop('_latest')
+        d['thread_ids'] = [int(i) for i in d['thread_ids'].split(',')]
+        d['thread_who'] = [w for w in (d['thread_who'] or '').split(',') if w][:4]
+        if d['draft'] or (d['thread_n'] <= 1 and len(d['thread_ids']) <= 1):
+            for k in [k for k in d if k.startswith('thread_')]:
+                del d[k]
+        else:
+            d.update(size=d.pop('thread_size'), has_att=int(bool(d.pop('thread_att'))), thread_n=max(d['thread_n'], len(d['thread_ids'])))
+        out.append(d)
+    return {'messages': out, 'total': total[0], 'unread': total[1] or 0, 'size': total[2] or 0}
+
+
+@router.get('/messages/{message_id}/thread')
+def message_thread(message_id: int, c: Ctx = Depends(ctx)):
+    """İletinin yazışmasındaki bütün iletiler, eskiden yeniye (silinmişler çöp kutusundaki yazışmada görünür)."""
+    m = _message(c, message_id)
+    if m['draft'] or m['thread_id'] is None:
+        return {'messages': []}
+    rows = c.con.execute(f'SELECT {LIST_COLS} FROM messages m WHERE m.thread_id=? AND m.draft=0 AND m.deleted=? ORDER BY m.date, m.id', (m['thread_id'], m['deleted'])).fetchall()
+    return {'messages': [_row(r) for r in rows]}
 
 
 def _message(c, message_id):
