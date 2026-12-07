@@ -1,6 +1,7 @@
 """Döviz kurları: TCMB'nin günlük gösterge kurları (döviz satış), alışverişleri o günkü kurdan TL'ye çevirmek için.
 
-TCMB'ye yalnız tarih sorulur; kullanıcıya ait hiçbir veri gönderilmez. Kurlar kullanıcı veritabanında saklanır, aynı gün bir daha sorulmaz.
+TCMB'ye ulaşılamazsa (yurt dışındaki sunucuları engelleyebiliyor) Avrupa Merkez Bankası'nın gösterge kurları kullanılır (frankfurter.dev üzerinden)
+ve kurun kaynağı ayrıca belirtilir. Her iki kaynağa da yalnız tarih sorulur; kullanıcıya ait hiçbir veri gönderilmez. Kurlar kullanıcı veritabanında saklanır, aynı gün bir daha sorulmaz.
 Hafta sonu ve tatillerde bülten yoktur: o gün için en son yayımlanan bülten kullanılır ve hangi günün kuru olduğu ayrıca tutulur.
 """
 import logging
@@ -38,7 +39,7 @@ def parse(xml):
 def fetch_day(day):
     """O günün bülteni; bülten yoksa (tatil) None. Ağ hatasında FxError."""
     try:
-        r = httpx.get(URL.format(day, day), timeout=8, headers={'User-Agent': 'MailMasters/1.0'})
+        r = httpx.get(URL.format(day, day), timeout=5, headers={'User-Agent': 'MailMasters/1.0'})
     except httpx.HTTPError as e:
         raise FxError(str(e))
     if r.status_code == 404:
@@ -46,6 +47,32 @@ def fetch_day(day):
     if r.status_code != 200:
         raise FxError(f'HTTP {r.status_code}')
     return parse(r.text) or None
+
+
+ECB = ('https://api.frankfurter.dev/v1/{}?base=EUR', 'https://api.frankfurter.app/{}?from=EUR')
+
+
+def fetch_ecb(day):
+    """Avrupa Merkez Bankası kurları → ({'USD': TL karşılığı, …}, bültenin günü). Tatilde kaynak son iş gününü kendisi verir. Hata: FxError."""
+    last = 'yanıt yok'
+    for url in ECB:
+        try:
+            r = httpx.get(url.format(day.isoformat()), timeout=6, follow_redirects=True, headers={'User-Agent': 'MailMasters/1.0'})
+            if r.status_code != 200:
+                last = f'HTTP {r.status_code}'
+                continue
+            data = r.json()
+            rates = {str(k): float(v) for k, v in (data.get('rates') or {}).items()}
+            lira = rates.get('TRY')
+            if not lira:
+                last = 'TRY kuru yok'
+                continue
+            out = {c: lira / v for c, v in rates.items() if v > 0 and c != 'TRY'}
+            out['EUR'] = lira
+            return out, str(data.get('date') or day.isoformat())[:10]
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError) as e:
+            last = str(e) or type(e).__name__
+    raise FxError(last)
 
 
 def day_of(ts):
@@ -65,18 +92,34 @@ def rate(con, ts, cur, state, fetch=True):
         return rate(con, ts, cur, state, fetch)
     if not fetch or state.get('down') or day > datetime.now(TR).date():
         return None
-    for back in range(BACK + 1):
-        d = day - timedelta(days=back)
-        try:
-            got = fetch_day(d)
-        except FxError as e:
-            log.warning('kur alınamadı (%s): %s', d, e)
-            state['down'] = True
+    today = datetime.now(TR).date()
+
+    def keep(got, src, final):
+        state['mem'][key] = (got, src)
+        if final:
+            con.executemany('INSERT OR REPLACE INTO fx(day,cur,rate,src) VALUES(?,?,?,?)', [(key, c, v, src) for c, v in got.items()])
+        return (got[cur], src) if cur in got else None
+
+    if not state.get('tcmb_down'):
+        for back in range(BACK + 1):
+            d = day - timedelta(days=back)
+            try:
+                got = fetch_day(d)
+            except FxError as e:
+                log.warning('TCMB kuru alınamadı (%s): %s; Avrupa Merkez Bankası kuru denenecek', d, e)
+                state['tcmb_down'] = True
+                state['why'] = f'TCMB: {e}'
+                break
+            if got:
+                return keep(got, d.isoformat(), back == 0 or day < today)     # bugünün bülteni henüz çıkmadıysa dünkü kur kalıcı yazılmaz
+        else:
+            state['mem'][key] = ({}, '')
             return None
-        if got:
-            state['mem'][key] = (got, d.isoformat())
-            if back == 0 or day < datetime.now(TR).date():          # bugünün bülteni henüz çıkmadıysa dünkü kur kalıcı yazılmaz
-                con.executemany('INSERT OR REPLACE INTO fx(day,cur,rate,src) VALUES(?,?,?,?)', [(key, c, v, d.isoformat()) for c, v in got.items()])
-            return (got[cur], d.isoformat()) if cur in got else None
-    state['mem'][key] = ({}, '')
-    return None
+    try:
+        got, src = fetch_ecb(day)
+    except FxError as e:
+        log.warning('Avrupa Merkez Bankası kuru alınamadı (%s): %s', day, e)
+        state['down'] = True
+        state['why'] = (state.get('why', '') + f' · AMB: {e}').strip(' ·')
+        return None
+    return keep(got, src + ' AMB', day < today)

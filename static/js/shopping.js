@@ -8,7 +8,8 @@ import { $, btn, confirmBox, fail, fmtCount, fmtDate, h, toast } from './ui.js';
 const tl = n => new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(n || 0);
 const cash = (n, cur) => { try { return new Intl.NumberFormat('tr-TR', { style: 'currency', currency: cur, currencyDisplay: 'code' }).format(n); } catch { return `${n} ${cur}`; } };
 const KIND = { order: 'Sipariş', ship: 'Kargo', invoice: 'Fatura' };
-const dayTr = iso => iso.split('-').reverse().join('.');
+const dayTr = iso => iso.slice(0, 10).split('-').reverse().join('.');
+const rateSrc = o => (o.rate_day || '').endsWith('AMB') ? 'Avrupa Merkez Bankası gösterge kuru (TCMB\'ye ulaşılamadı)' : 'TCMB döviz satış kuru';
 const isoDay = ts => new Date((ts + 3 * 3600) * 1000).toISOString().slice(0, 10);          // Türkiye saatiyle gün
 
 export function shoppingView(ctx) {
@@ -47,9 +48,15 @@ export function shoppingView(ctx) {
       running ? h('div', { class: 'map-note' }, h('b', {}, job.mode === 'ai' ? 'Yapay zekâ firmaları doğruluyor…' : job.mode === 'orders' ? 'Alışverişler gruplanıyor, kurlar alınıyor…' : 'İletiler taranıyor…'), h('div', { class: 'progress' + (job.total ? '' : ' busy') }, fill),
         h('span', {}, job.mode === 'ai' ? `${fmtCount(job.done)} / ${fmtCount(job.total)} firma · ${fmtCount(job.found)} gerçek alışveriş`
           : `${fmtCount(job.done)} / ${fmtCount(job.total)} ileti · ${fmtCount(job.found)} alışveriş iletisi`)) : null,
+      !running && job.state === 'error' ? h('div', { class: 'map-note err' }, h('b', {}, 'Alışveriş taraması tamamlanamadı'), h('div', {}, job.error || 'Bilinmeyen hata'),
+        h('div', { class: 'shop-actions' }, btn('Yeniden dene', () => scan(), 'small primary'))) : null,
+      !running && job.fx_error ? h('div', { class: 'map-note err' }, h('b', {}, 'Döviz kurları alınamadı'), h('div', {}, `Sunucu kur kaynaklarına ulaşamadı (${job.fx_error}). Yabancı para alışverişler özgün tutarıyla gösteriliyor.`),
+        h('div', { class: 'shop-actions' }, btn('Kurları yeniden dene', () => scan(), 'small'))) : null,
+      !running && !job.fx_error && data.vendors.some(v => v.no_rate) ? h('div', { class: 'map-note' }, 'Bazı alışverişlerin kuru yok.', h('div', { class: 'shop-actions' }, btn('Kurları al', () => scan(), 'small'))) : null,
+      !running && job.fx_fallback ? h('div', { class: 'map-note muted' }, 'Sunucu TCMB\'ye ulaşamadığı için Avrupa Merkez Bankası gösterge kurları kullanıldı (satırlarda "AMB").') : null,
       !running && !data.vendors.length ? h('div', { class: 'tree-empty' }, 'Sipariş onayı, fatura, makbuz ya da lisans iletisi bulunan firma yok.') : null,
       !running ? h('div', { class: 'map-note muted' },
-        'Aynı siparişin onay, kargo ve fatura iletileri tek alışveriş sayılır; reklam iletileri gösterilmez. Tutarlar iletiden okunur; TL dışındakiler alışveriş günündeki TCMB döviz satış kuruyla çevrilir (TCMB\'ye yalnız tarih sorulur). Yanlış firmayı satırındaki ⋯ menüsünden çıkarabilirsiniz.',
+        'Aynı siparişin onay, kargo ve fatura iletileri tek alışveriş sayılır; reklam iletileri gösterilmez. Tutarlar iletiden okunur; TL dışındakiler alışveriş günündeki TCMB döviz satış kuruyla, TCMB\'ye ulaşılamazsa Avrupa Merkez Bankası kuruyla çevrilir (kaynağa yalnız tarih sorulur). Yanlış firmayı satırındaki ⋯ menüsünden çıkarabilirsiniz.',
         h('div', {}, data.ai_checked ? `Yapay zekâ ${fmtCount(data.ai_checked)} göndereni değerlendirdi; liste onun kararına göre.`
           : data.ai ? 'Listeyi yapay zekâya doğrulatabilirsiniz: yalnız alan adı, gönderen adı ve birkaç konu başlığı gönderilir.'
             : 'Yapay zekâ ile doğrulamak için AI görünümünden yapay zekâyı açın.'),
@@ -75,9 +82,9 @@ export function shoppingView(ctx) {
         h('td', { class: 'num' },
           o.amount == null ? h('span', { class: 'muted', title: 'İletilerde tutar bulunamadı' }, '—')
             : o.tl != null ? h('b', { class: 'tl' }, tl(o.tl)) : h('b', { class: 'tl', title: 'Bu gün ya da para birimi için TCMB kuru alınamadı' }, cash(o.amount, o.cur)),
-          other ? h('small', { title: o.rate ? `TCMB döviz satış kuru, ${dayTr(o.rate_day)} bülteni` : '' },
+          other ? h('small', { title: o.rate ? `${rateSrc(o)}, ${dayTr(o.rate_day)} bülteni` : '' },
             o.rate ? `${cash(o.amount, o.cur)} × ${o.rate.toLocaleString('tr-TR', { minimumFractionDigits: 4, maximumFractionDigits: 4 })}`
-              + (o.rate_day !== isoDay(o.date) ? ` (${dayTr(o.rate_day).slice(0, 5)} kuru)` : '') : 'kur yok, TL\'ye çevrilemedi') : null));
+              + (o.rate_day.slice(0, 10) !== isoDay(o.date) ? ` (${dayTr(o.rate_day).slice(0, 5)} kuru)` : '') + (o.rate_day.endsWith('AMB') ? ' · AMB' : '') : 'kur yok, TL\'ye çevrilemedi') : null));
     };
     ordersBox.replaceChildren(
       h('div', { class: 'orders-head' }, h('b', {}, `${fmtCount(orders.length)} alışveriş`), h('span', { class: 'grow' }),

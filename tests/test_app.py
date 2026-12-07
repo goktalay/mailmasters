@@ -10,7 +10,7 @@ os.environ.update(MM_DATA_DIR=_tmp, MM_DEV_LOGIN='1', MM_ALLOW_PRIVATE_HOSTS='1'
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import ai, config, fx, imapc, mailparse, preview, security, store, sync  # noqa: E402
+from app import ai, config, db, fx, imapc, mailparse, preview, security, shopping, store, sync  # noqa: E402
 from app.main import app  # noqa: E402
 from tests import fakemail  # noqa: E402
 
@@ -785,6 +785,37 @@ class Flow(unittest.TestCase):
         uh = vs['uzayhosting.net']                                                                                            # bültende olmayan para birimi: TL'ye çevrilmez
         self.assertEqual((uh['orders'], uh['total_tl'], uh['no_rate']), (1, 0, 1))
         self.assertEqual(len(self.c.get('/api/shopping/orders').json()['orders']), sum(v['orders'] for v in vs.values()))
+        # TCMB'ye ulaşılamazsa Avrupa Merkez Bankası kuru kullanılır ve kaynağı belirtilir; o da yoksa alışveriş özgün tutarıyla kalır, hata bildirilir.
+        con = db.user_db(1)
+        con.execute('DELETE FROM fx')
+        con.commit()
+
+        def down(day):
+            raise fx.FxError('bağlantı zaman aşımı')
+        real = fx.fetch_day, fx.fetch_ecb
+        fx.fetch_day, fx.fetch_ecb = down, lambda day: ({'USD': 41.5, 'EUR': 48.5, 'GBP': 55.0}, '2026-11-13')
+        try:
+            built = shopping.build_orders(con)
+            self.assertEqual((built['fx_error'], built['fx_fallback']), ('', True))
+            got = {o['vendor']: (o['rate'], o['rate_day'], o['tl']) for o in shopping.orders(con) if o['cur'] not in ('TRY', '')}
+            self.assertEqual(got['devtools.dev'], (41.5, '2026-11-13 AMB', 49302.0))
+            self.assertEqual(got['uzayhosting.net'], (55.0, '2026-11-13 AMB', 2502.5))
+            con.execute('DELETE FROM fx')
+            con.commit()
+            fx.fetch_ecb = down
+            built = shopping.build_orders(con)
+            self.assertIn('TCMB', built['fx_error'])
+            self.assertIn('AMB', built['fx_error'])
+            self.assertEqual({o['tl'] for o in shopping.orders(con) if o['cur'] not in ('TRY', '')}, {None})
+            self.assertEqual(len(shopping.orders(con, 'evelektronigi.com.tr')), 2)                                           # TL alışverişler etkilenmez
+        finally:
+            fx.fetch_day, fx.fetch_ecb = real
+            con.execute('DELETE FROM fx')
+            con.commit()
+            fx.fetch_day = bulletin
+            shopping.build_orders(con)
+            fx.fetch_day = real[0]
+            con.close()
         n = len(asked)
         self.c.post('/api/shopping/hidden', headers=H, json={'vendor': 'devtools.dev'})                                       # yeniden kurulur, kur yeniden sorulmaz
         self.assertEqual(len(asked), n)

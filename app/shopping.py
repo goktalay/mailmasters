@@ -216,8 +216,13 @@ def build_orders(con, fetch=True):
         priced = [m for m in o['msgs'] if m['amount'] is not None]
         o['best'] = max(priced, key=lambda m: (m['ascore'], m['score'] >= EVIDENCE, -m['date'])) if priced else None
         if o['best'] and o['best']['cur'] != 'TRY':
-            fx.rate(con, o['msgs'][0]['date'], o['best']['cur'], state, fetch)
-            con.commit()
+            try:
+                fx.rate(con, o['msgs'][0]['date'], o['best']['cur'], state, fetch)
+                con.commit()
+            except Exception:                                      # kur alınamaması alışveriş listesini engellemez
+                log.exception('kur alınırken hata')
+                con.rollback()
+                state['down'] = True
     con.execute('DELETE FROM orders')
     con.execute('UPDATE purchases SET order_id=NULL WHERE order_id IS NOT NULL')
     for o in orders:
@@ -237,7 +242,7 @@ def build_orders(con, fetch=True):
                      ','.join(k for k in ('order', 'ship', 'invoice') if k in o['kinds']), amount, cur, rate, rday, tl))
         con.executemany('UPDATE purchases SET order_id=? WHERE message_id=?', [(first['id'], m['id']) for m in o['msgs']])
     con.commit()
-    return len(orders)
+    return {'orders': len(orders), 'fx_error': state.get('why', '') if state.get('down') else '', 'fx_fallback': bool(state.get('tcmb_down')) and not state.get('down')}
 
 
 def stale(con):
@@ -399,10 +404,12 @@ def _run(user_id, job, reset, ai=False):
             except aijson.AiError as e:
                 job['ai_error'] = str(e)
         job['mode'] = 'orders'
-        build_orders(con)
+        built = build_orders(con)
+        job['fx_error'], job['fx_fallback'] = built['fx_error'], built['fx_fallback']
         job['state'] = 'done'
-    except Exception:
+    except Exception as e:
         log.exception('alışveriş taraması çöktü u%s', user_id)
         job['state'] = 'error'
+        job['error'] = f'{type(e).__name__}: {str(e)[:160]}'
     finally:
         con.close()
