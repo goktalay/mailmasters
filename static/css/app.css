@@ -596,8 +596,13 @@ html[data-theme=dark] .map .leaflet-tile-pane { filter: invert(1) hue-rotate(180
 .preview-stage:has(> .html-bar) > pre { flex: 1; min-height: 0; overflow: auto; align-self: stretch; }
 
 /* Yazışma (gruplu iletiler) */
-.row .tcount { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 9px; font-size: 11px; font-weight: 600; line-height: 17px; background: var(--hover); color: var(--muted); vertical-align: 1px; }
-.row.unread .tcount { background: var(--acc); color: #fff; }
+/* Yazışma (grup) satırı: solda vurgu şeridi, üst üste kâğıt görünümü veren çift alt çizgi ve "N ileti" rozeti. */
+.row.is-thread { box-shadow: inset 3px 0 0 var(--acc); border-bottom: 4px double color-mix(in srgb, var(--acc) 45%, var(--line)); background: color-mix(in srgb, var(--acc) 5%, transparent); }
+.row.is-thread:hover { background: color-mix(in srgb, var(--acc) 10%, var(--hover)); }
+.row.is-thread.on { background: var(--sel); }
+.row .tcount { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 0 7px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--acc) 55%, transparent); font-size: 11px; font-weight: 600; line-height: 16px; background: color-mix(in srgb, var(--acc) 12%, transparent); color: var(--acc); vertical-align: 1px; }
+.row .tcount .ic { width: 12px; height: 12px; }
+.row.unread .tcount { background: var(--acc); border-color: var(--acc); color: #fff; }
 .thread-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .thread-head h1 { flex: 1; min-width: 0; font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; }
 .thread-head .icon-btn { flex: none; }

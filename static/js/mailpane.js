@@ -294,8 +294,8 @@ export function mailPane(ctx) {
       try { const on = !starred(m); await patch('/messages', { ids: on ? [m.id] : expand([m.id]), flagged: on }); m.flagged = on ? 1 : 0; if (m.thread_ids) m.thread_flagged = on ? 1 : 0; star.classList.toggle('on', on); ctx.changed(); } catch (err) { fail(err); }
     }, 'star' + (starred(m) ? ' on' : ''));
     const solo = m.outgoing || m.draft ? 'Kime: ' + (m.to.map(t => t[0] || t[1]).join(', ') || '—') : (m.from_name || m.from_addr || '(gönderen yok)');
-    const who = m.thread_ids ? [[...m.thread_who, m.thread_out ? 'ben' : null].filter(Boolean).join(', ') || solo, h('span', { class: 'tcount', title: `Yazışmada ${m.thread_n} ileti` }, m.thread_n)] : solo;
-    const row = h('div', { class: 'row' + (unreadRow(m) ? ' unread' : '') + (m.id === st.openId ? ' on' : ''), draggable: true, dataset: { id: m.id } },
+    const who = m.thread_ids ? [[...m.thread_who, m.thread_out ? 'ben' : null].filter(Boolean).join(', ') || solo, h('span', { class: 'tcount', title: `Yazışma: ${m.thread_n} ileti — açmak için tıklayın` }, icon('chat'), `${m.thread_n} ileti`)] : solo;
+    const row = h('div', { class: 'row' + (m.thread_ids ? ' is-thread' : '') + (unreadRow(m) ? ' unread' : '') + (m.id === st.openId ? ' on' : ''), draggable: true, dataset: { id: m.id } },
       check, star, h('span', { class: 'who' }, who),
       h('span', { class: 'when' }, m.has_att ? icon('clip') : null, h('span', { class: 'sz', title: 'İleti boyutu' }, fmtSize(m.size)), fmtDate(m.date)),
       h('span', { class: 'subj' }, (m.draft ? '[Taslak] ' : '') + (m.subject || '(konu yok)')),
