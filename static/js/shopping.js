@@ -2,14 +2,14 @@
 // Sipariş + kargo + fatura iletileri tek alışveriştir; yabancı para o günkü TCMB kuruyla TL'ye çevrilir. Reklam iletileri gösterilmez.
 import { get, post } from './api.js';
 import { mailPane } from './mailpane.js';
-import { renderTree } from './tree.js';
-import { $, btn, confirmBox, ctxMenu, fail, fmtCount, fmtDate, h, modal, toast } from './ui.js';
+import { $, btn, confirmBox, ctxMenu, fail, fmtCount, fmtDate, h, icon, modal, store, toast } from './ui.js';
 
 const tl = n => new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(n || 0);
 const cash = (n, cur) => { try { return new Intl.NumberFormat('tr-TR', { style: 'currency', currency: cur, currencyDisplay: 'code' }).format(n); } catch { return `${n} ${cur}`; } };
 const KIND = { order: 'Sipariş', ship: 'Kargo', invoice: 'Fatura' };
 const dayTr = iso => iso.slice(0, 10).split('-').reverse().join('.');
 const rateSrc = o => (o.rate_day || '').endsWith('AMB') ? 'Avrupa Merkez Bankası gösterge kuru (TCMB\'ye ulaşılamadı)' : 'TCMB döviz satış kuru';
+const site = v => v.vendor.includes('@') ? '' : v.vendor;                                   // kişisel posta adresinin sitesi olmaz
 const isoDay = ts => new Date((ts + 3 * 3600) * 1000).toISOString().slice(0, 10);          // Türkiye saatiyle gün
 
 export function shoppingView(ctx) {
@@ -17,6 +17,8 @@ export function shoppingView(ctx) {
   const pane = mailPane(ctx);
   let sel = 'all', data = { vendors: [], pending: 0, job: {}, hidden: [] }, timer = 0, orders = [], order = null;
   const ordersBox = h('div', { class: 'orders' });
+  let sort = store.get('shop.sort') || {};
+  if (!['name', 'orders', 'total'].includes(sort.col) || ![1, -1].includes(sort.dir)) sort = {};
 
   async function scan(reset = false, ai = false) {
     try { data.job = (await post('/shopping/scan', { reset, ai })).job; } catch (e) { fail(e); return; }
@@ -34,15 +36,26 @@ export function shoppingView(ctx) {
   function draw() {
     const job = data.job || {}, running = job.state === 'running';
     const sum = k => data.vendors.reduce((n, v) => n + (v[k] || 0), 0);
-    const line = (n, total, miss, blank) => (n && blank === n ? 'tutar okunamadı' : tl(total)) + ` · ${fmtCount(n)} alışveriş` + (miss ? ` · ${miss} kur yok` : '');
-    tree.replaceChildren(h('div', { class: 'tree-head' }, h('h2', {}, 'Alışveriş')));
-    renderTree(tree, [
-      { key: 'all', label: 'Tüm alışverişler', icon: 'cart', count: sum('orders'), sub: line(sum('orders'), sum('total_tl'), sum('no_rate')), select: () => pick('all') },
-      ...data.vendors.map(v => ({
-        key: 'v' + v.vendor, label: v.name, icon: 'briefcase', count: v.orders, unread: v.unread, sub: line(v.orders, v.total_tl, v.no_rate, v.no_amount), title: v.category ? `${v.vendor} · ${v.category}` : v.vendor,
-        select: () => pick('v' + v.vendor), menu: () => [{ label: 'Alışveriş değil, listeden çıkar', icon: 'close', fn: () => hide(v) }],
-      })),
-    ], sel);
+    // Firma tablosu: Site | Alışveriş | Toplam. Başlığa tıklanınca o sütuna göre, yeniden tıklanınca tersine sıralanır.
+    const cmp = { name: (a, b) => a.name.localeCompare(b.name, 'tr'), orders: (a, b) => a.orders - b.orders, total: (a, b) => a.total_tl - b.total_tl };
+    const list = sort.col && cmp[sort.col] ? [...data.vendors].sort((a, b) => cmp[sort.col](a, b) * sort.dir || a.name.localeCompare(b.name, 'tr')) : data.vendors;
+    const th = (col, label, cls) => h('th', { class: (cls || '') + (sort.col === col ? ' sorted' : ''), 'aria-sort': sort.col === col ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none' },
+      h('button', { type: 'button', title: `${label} sütununa göre sırala (yeniden tıklayınca tersine)`, onclick: () => {
+        sort = sort.col === col ? { col, dir: -sort.dir } : { col, dir: col === 'name' ? 1 : -1 };
+        store.set('shop.sort', sort); draw();
+      } }, label, h('span', { class: 'arrow' }, sort.col === col ? (sort.dir > 0 ? '▲' : '▼') : '')));
+    const money = (n, total, miss, blank) => n && blank === n ? h('span', { class: 'muted', title: 'Tutar okunamadı' }, '—') : h('span', { title: miss ? `${miss} alışverişin kuru yok` : '' }, tl(total) + (miss ? ' *' : ''));
+    const vrow = (key, name, sub, n, cell, unread, v) => {
+      const tr = h('tr', { class: 'click' + (sel === key ? ' on' : '') + (unread ? ' unread' : ''), title: sub || '', onclick: () => pick(key) },
+        h('td', { class: 'site' }, h('b', {}, name), sub ? h('small', {}, sub) : null), h('td', { class: 'num' }, fmtCount(n)), h('td', { class: 'num' }, cell));
+      if (v) ctxMenu(tr, () => [{ label: 'Alışveriş değil, listeden çıkar', icon: 'close', fn: () => hide(v) }]);
+      return tr;
+    };
+    tree.replaceChildren(h('div', { class: 'tree-head' }, h('h2', {}, 'Alışveriş')),
+      h('table', { class: 'grid vendors' },
+        h('thead', {}, h('tr', {}, th('name', 'Site'), th('orders', 'Alışveriş', 'num'), th('total', 'Toplam', 'num'))),
+        h('tbody', {}, vrow('all', 'Tüm alışverişler', '', sum('orders'), money(sum('orders'), sum('total_tl'), sum('no_rate'))),
+          ...list.map(v => vrow('v' + v.vendor, v.name, site(v) || v.vendor, v.orders, money(v.orders, v.total_tl, v.no_rate, v.no_amount), v.unread, v)))));
     const fill = h('i', {}); fill.style.width = (job.total ? Math.min(100, Math.floor(job.done * 100 / job.total)) : 0) + '%';
     tree.append(h('div', { class: 'map-side shop-side' },
       running ? h('div', { class: 'map-note' }, h('b', {}, job.mode === 'ai' ? 'Yapay zekâ firmaları doğruluyor…' : job.mode === 'orders' ? 'Alışverişler gruplanıyor, kurlar alınıyor…' : 'İletiler taranıyor…'), h('div', { class: 'progress' + (job.total ? '' : ' busy') }, fill),
@@ -56,7 +69,7 @@ export function shoppingView(ctx) {
       !running && job.fx_fallback ? h('div', { class: 'map-note muted' }, 'Sunucu TCMB\'ye ulaşamadığı için Avrupa Merkez Bankası gösterge kurları kullanıldı (satırlarda "AMB").') : null,
       !running && !data.vendors.length ? h('div', { class: 'tree-empty' }, 'Sipariş onayı, fatura, makbuz ya da lisans iletisi bulunan firma yok.') : null,
       !running ? h('div', { class: 'map-note muted' },
-        'Aynı siparişin onay, kargo ve fatura iletileri tek alışveriş sayılır; reklam iletileri gösterilmez. Tutarlar iletiden okunur; TL dışındakiler alışveriş günündeki TCMB döviz satış kuruyla, TCMB\'ye ulaşılamazsa Avrupa Merkez Bankası kuruyla çevrilir (kaynağa yalnız tarih sorulur). Yanlış firmayı satırındaki ⋯ menüsünden çıkarabilirsiniz.',
+        'Aynı siparişin onay, kargo ve fatura iletileri tek alışveriş sayılır; reklam iletileri gösterilmez. Tutarlar iletiden okunur; TL dışındakiler alışveriş günündeki TCMB döviz satış kuruyla, TCMB\'ye ulaşılamazsa Avrupa Merkez Bankası kuruyla çevrilir (kaynağa yalnız tarih sorulur). Yanlış firmayı satırına sağ tıklayıp çıkarabilirsiniz.',
         h('div', {}, data.ai_checked ? `Yapay zekâ ${fmtCount(data.ai_checked)} göndereni değerlendirdi; liste onun kararına göre.`
           : data.ai ? 'Listeyi yapay zekâya doğrulatabilirsiniz: yalnız alan adı, gönderen adı ve birkaç konu başlığı gönderilir.'
             : 'Yapay zekâ ile doğrulamak için AI görünümünden yapay zekâyı açın.'),
@@ -71,6 +84,7 @@ export function shoppingView(ctx) {
   }
 
   function drawOrders() {
+    const cur = data.vendors.find(v => 'v' + v.vendor === sel);
     const all = sel === 'all', names = Object.fromEntries(data.vendors.map(v => [v.vendor, v.name]));
     const total = orders.reduce((n, o) => n + (o.tl || 0), 0), miss = orders.filter(o => o.amount != null && o.tl == null).length;
     const row = o => {
@@ -93,8 +107,9 @@ export function shoppingView(ctx) {
       return tr;
     };
     ordersBox.replaceChildren(
-      h('div', { class: 'orders-head' }, h('b', {}, `${fmtCount(orders.length)} alışveriş`), h('span', { class: 'grow' }),
-        h('span', { class: 'muted' }, miss ? `Toplam (${miss} tanesi kursuz)` : 'Toplam'), h('b', { class: 'tl' }, tl(total))),
+      h('div', { class: 'orders-head' }, h('b', { class: 'vname' }, cur ? cur.name : 'Tüm alışverişler'),
+        cur && site(cur) ? h('a', { class: 'site-link', href: 'https://' + site(cur), target: '_blank', rel: 'noopener noreferrer', title: `${site(cur)} sitesini yeni sekmede aç` }, icon('link'), site(cur)) : null,
+        h('span', { class: 'sum' }, `${fmtCount(orders.length)} alışveriş · ` + (miss ? `toplam (${miss} tanesi kursuz) ` : 'toplam '), h('b', { class: 'tl' }, tl(total)))),
       orders.length ? h('div', { class: 'orders-scroll' }, h('table', { class: 'grid' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Tarih'), h('th', {}, 'Alışveriş'), h('th', { class: 'num' }, 'Tutar (TL) · kur'))),
         h('tbody', {}, orders.map(row)))) : h('div', { class: 'tree-empty' }, 'Bu firmada tekil alışveriş bulunamadı.'));

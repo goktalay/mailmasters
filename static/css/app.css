@@ -633,7 +633,27 @@ html[data-theme=dark] .map .leaflet-tile-pane { filter: invert(1) hue-rotate(180
 
 /* Alışveriş: tekil alışverişler (posta listesinin üstünde) */
 .orders { display: flex; flex-direction: column; max-height: 46vh; min-height: 0; border-bottom: 2px solid var(--line); }
-.orders-head { display: flex; align-items: baseline; gap: 6px; padding: 8px 12px; font-size: 13px; border-bottom: 1px solid var(--line); flex: none; }
+/* Alışverişte firma tablosu üç sütunludur; kullanıcı genişlik seçmediyse panel biraz daha geniş açılır. */
+@media (min-width: 761px) { .app:has(table.vendors) { grid-template-columns: 64px clamp(180px, var(--tree-w, 350px), 50vw) minmax(0, 1fr); } }
+table.vendors { table-layout: fixed; margin-bottom: 8px; }
+table.vendors th { background: var(--bg2); padding: 0; }
+table.vendors th:nth-child(2) { width: 74px; } table.vendors th:nth-child(3) { width: 112px; }
+table.vendors th button { display: flex; align-items: center; gap: 3px; width: 100%; padding: 6px; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
+table.vendors th.num button { justify-content: flex-end; }
+table.vendors th button:hover, table.vendors th.sorted button { color: var(--acc); }
+table.vendors th .arrow { font-size: 9px; width: 9px; }
+table.vendors td { padding: 6px; font-size: 13px; }
+table.vendors td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+table.vendors td.site b, table.vendors td.site small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.vendors td.site b { font-weight: 500; color: var(--head); }
+table.vendors td.site small { font-size: 11px; color: var(--muted); }
+table.vendors tr.unread td.site b { font-weight: 700; }
+.orders-head .vname { flex: 1; color: var(--head); font-size: 15px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orders-head .sum { flex-basis: 100%; color: var(--muted); }
+.site-link { display: inline-flex; align-items: center; gap: 5px; flex: none; color: var(--acc); text-decoration: none; font-weight: 600; align-self: center; }
+.site-link:hover { text-decoration: underline; }
+.site-link .ic { width: 14px; height: 14px; }
+.orders-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; padding: 8px 12px; font-size: 13px; border-bottom: 1px solid var(--line); flex: none; }
 .orders-head .tl { color: var(--head); font-size: 15px; }
 .orders-scroll { overflow: auto; min-height: 0; }
 .orders table.grid td { padding: 6px 10px; font-size: 13px; }
