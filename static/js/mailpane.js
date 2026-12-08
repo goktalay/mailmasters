@@ -171,30 +171,40 @@ export async function renderThread(box, id, ctx, hooks = {}) {
   const unread = list.filter(m => !m.seen);
   let openId = (unread[0] || list.at(-1)).id;
   if (unread.length) patch('/messages', { ids: unread.map(m => m.id), seen: true }).then(() => { unread.forEach(m => { m.seen = 1; }); hooks.onThread?.(); ctx.changed(); }).catch(() => {});
-  const wrap = h('div', { class: 'thread' });
+  // Okuyucu açık iletiye ayrılır; yazışmanın diğer iletileri tek satırlık düğmenin arkasındadır (tıklanınca liste açılır).
+  let expanded = false, shown = null;
   const subject = list.at(-1).subject || list[0].subject || '(konu yok)';
+  const listEl = h('div', { class: 'thread-list', hidden: true });
+  const body = h('div', { class: 'reader thread-body' });
+  const pos = h('span', {});
+  const toggle = h('button', { type: 'button', class: 'chip thread-toggle', title: 'Yazışmadaki iletileri göster / gizle', onclick: () => { expanded = !expanded; draw(); } }, icon('chat'), pos, icon('chevron'));
+  const prev = iconBtn('back', 'Önceki ileti', () => step(-1)), next = iconBtn('chevron', 'Sonraki ileti', () => step(1));
+  const step = d => { const i = list.findIndex(m => m.id === openId) + d; if (i >= 0 && i < list.length) { openId = list[i].id; draw(); } };
+  const who = m => m.outgoing ? 'Ben' : (m.from_name || m.from_addr || '(gönderen yok)');
   function draw() {
-    wrap.replaceChildren(...list.map(m => {
-      const open = m.id === openId;
-      const head = h('button', { type: 'button', class: 'tmsg-head', 'aria-expanded': String(open), onclick: () => { openId = open ? null : m.id; draw(); } },
-        icon(m.outgoing ? 'reply' : 'mail'), h('b', {}, m.outgoing ? 'Ben' : (m.from_name || m.from_addr || '(gönderen yok)')),
+    const i = list.findIndex(m => m.id === openId);
+    pos.textContent = `${i + 1} / ${list.length} ileti`;
+    prev.disabled = i <= 0; next.disabled = i >= list.length - 1;
+    toggle.classList.toggle('on', expanded); toggle.setAttribute('aria-expanded', String(expanded));
+    listEl.hidden = !expanded;
+    if (expanded) {
+      listEl.replaceChildren(...list.map(m => h('button', { type: 'button', class: 'tmsg-head' + (m.id === openId ? ' on' : '') + (unread.includes(m) ? ' was-unread' : ''),
+        onclick: () => { openId = m.id; expanded = false; draw(); } },
+        icon(m.outgoing ? 'reply' : 'mail'), h('b', {}, who(m)),
         m.outgoing && m.to.length ? h('span', { class: 'to' }, '→ ' + m.to.map(t => t[0] || t[1]).join(', ')) : null,
-        open ? h('span', { class: 'grow' }) : h('span', { class: 'snip grow' }, m.snippet), m.has_att ? icon('clip') : null, h('span', { class: 'when' }, fmtDate(m.date)));
-      const item = h('div', { class: 'tmsg' + (open ? ' open' : '') + (unread.includes(m) ? ' was-unread' : '') }, head);
-      if (open) {
-        const body = h('div', { class: 'reader' });
-        item.append(body);
-        renderReader(body, m.id, ctx, { ...hooks, onGone: gone => {
-          list = list.filter(x => x.id !== gone);
-          if (list.length) { openId = list.at(-1).id; hooks.onThread?.(gone); draw(); } else hooks.onGone?.(gone);
-        } });
-      }
-      return item;
-    }));
-    wrap.querySelector('.tmsg.open')?.scrollIntoView({ block: 'nearest' });
+        h('span', { class: 'snip grow' }, m.snippet), m.has_att ? icon('clip') : null, h('span', { class: 'when' }, fmtDate(m.date)))));
+      listEl.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+    }
+    if (shown !== openId) {
+      shown = openId;
+      renderReader(body, openId, ctx, { ...hooks, onGone: gone => {
+        list = list.filter(x => x.id !== gone);
+        if (list.length) { openId = list.at(-1).id; hooks.onThread?.(gone); draw(); } else hooks.onGone?.(gone);
+      } });
+    }
   }
-  box.replaceChildren(h('div', { class: 'thread-head' }, hooks.onBack && iconBtn('back', 'Listeye dön', hooks.onBack, 'only-narrow'), h('h1', {}, subject),
-    h('span', { class: 'chip' }, icon('chat'), `${list.length} ileti`)), wrap);
+  box.replaceChildren(h('div', { class: 'thread-head' }, hooks.onBack && iconBtn('back', 'Listeye dön', hooks.onBack, 'only-narrow'), h('h1', {}, subject), prev, toggle, next),
+    listEl, body);
   draw();
 }
 
